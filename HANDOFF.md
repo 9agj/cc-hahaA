@@ -178,19 +178,44 @@ git push origin main
 
 **调度建议**：写代码前先 `skill({name:"android-development"})`；出包前 `android-release`；改 Expo 配置前 `react`。
 
-### 5. 服务器上的 cc-haha 服务端（已部署，B 路径遗留资产）
+### 5. 服务器上的 cc-haha 服务端 — ✅ **已于 2026-12-06 17:41 彻底拆除**
 
-> 这套是**之前 B 路径部署的**，本项目（本机容器）用不上，但在服务器上还能跑，别乱删。
+> **cc-hahaA 不连任何远程 cc-haha 服务端。** 手机 App 连的是**手机自己容器里**的 cc-haha 服务端（`127.0.0.1`），服务器上那套是 B 路径的遗留，已全数清掉。
 
-| 项 | 值 |
-|---|---|
-| systemd unit | `cc-haha-server.service` |
-| 控制端口 | `127.0.0.1:3456`（**只监听本地**） |
-| 手机网关端口 | `127.0.0.1:17463` + LAN 发现 `0.0.0.0:17464` |
-| 控制 token | `grep -oP "CC_HAHA_LOCAL_ACCESS_TOKEN=\K.*" /etc/cc-haha/phone.env` |
-| 运维脚本 | `/usr/local/bin/cc-haha-phone`（status/enable/pair/approve/revoke） |
-| 公网入口 | `https://<YOUR_DOMAIN>`（Let's Encrypt，nginx 独立 vhost） |
-| 状态 | 已配对可用；**但那是「手机连服务器」，不是本项目** |
+已删除清单（逐项验证，全盘零残留）：
+
+| 对象 | 原位置 | 处理 |
+|---|---|---|
+| systemd 单元 | `/etc/systemd/system/cc-haha-server.service` | 停 + disable + 删 |
+| drop-in 覆盖 | `.../cc-haha-server.service.d/10-phone-gateway.conf` | 删整个目录 |
+| 手机网关（17463） | 服务端进程内 `Bun.serve` | 随进程退出，端口已释放 |
+| 控制端口（3456） | 服务端进程内 | 随进程退出，端口已释放 |
+| nginx vhost | `/etc/nginx/sites-enabled/phone-gateway.conf` | 删（已备份至 `/root/nginx-backups/`），nginx `-t` 通过、已 reload |
+| 运维脚本 | `/usr/local/bin/cc-haha-phone`（7849 B） | 删 |
+| 网关自启脚本 | `/usr/local/bin/cc-haha-enable-gateway.sh`（1085 B） | 删 |
+| 配置目录 | `/etc/cc-haha/phone.env`（含 `CC_HAHA_PHONE_PUBLIC_URL` / `PORT`） | 删整个目录 |
+| 配对设备库 | `/root/.claude/cc-haha/`（276 KB） | 删（含 `public-access-devices.json`、`server-auth.json`、`mobile-push.json`、`diagnostics/`） |
+| 手工日志 | `/tmp/cc-haha-manual.log` | 删 |
+| 运行中的 bun 进程 | PID 3300885 / 3300891 | 随 systemd stop 退出 |
+
+**唯一保留**：上游源码整份移到 `/root/cc-hahaA-build/reference/cc-haha-upstream`（576 MB）。
+它不进容器、不跑进程、不开端口，**只是二次开发的参考读物**——`desktop/` 里那 20+ 个设置页就是要移植的目标。
+
+清除后验证：
+
+```text
+端口        ✓ 3456 / 17463 已释放
+进程        ✓ 无 cc-haha 进程
+systemd     ✓ 单元文件零残留
+nginx       ✓ 无任何 17463 / cc-haha 引用
+全盘 find   ✓ 仅剩 /root/cc-hahaA-build（构建目录，正常）
+其它服务    ✓ nginx / docker / workbuddy-web / wb-tunnel 全 active
+容器        ✓ workbuddy2api、workbuddy2api-panel 均 healthy
+```
+
+> ⚠️ **两个 cloudflared 进程不是 cc-haha 的**，指向 7864 / 8790（workbuddy），别误删。
+
+> 若将来又想玩「手机连服务器」那套（B 路径），照 `docs/server/cloud-vps.md` + `deploy/server/docker-compose.yml` 重来一遍即可；本节保留的是**拆除清单**，不是部署清单。
 
 ---
 
@@ -326,11 +351,30 @@ Some toolchain resolvers had provisioning failures: foojay
 | **21** | `/usr/lib/jvm/java-21-openjdk-amd64` | **构建主 JDK**（AGP 认这个） |
 | 25 | 系统默认 `/usr/bin/java` | **AGP 不认，绝对不要设成 JAVA_HOME** |
 
+### 第四轮：拆除 cc-haha 服务端（2026-12-06 17:41）
+
+> 用户指出「cc-hahaA 是不连远程 cc-haha 服务端的」，遂把 B 路径遗留的服务端全数拆掉。
+
+| 项 | 释放/影响 |
+|---|---|
+| systemd `cc-haha-server` | 停 + disable + 删单元 + drop-in |
+| 端口 3456 / 17463 | 释放 |
+| nginx `phone-gateway.conf` | 删（备份在 `/root/nginx-backups/`） |
+| `/etc/cc-haha` | 删（88 B 的 `phone.env`） |
+| `/root/.claude/cc-haha` | 删（276 KB 设备配对库 + diagnostics） |
+| `/usr/local/bin/cc-haha-{phone,enable-gateway.sh}` | 删（8.9 KB） |
+| `/opt/cc-haha` → `cc-hahaA-build/reference/cc-haha-upstream` | **保留 576 MB 作二次开发参考** |
+
+磁盘 46 → 45 GB（几乎没变，因为源码是「搬家」不是「删除」）；**内存省了约 200 MB**（两个 bun 进程退出）。
+
+### 清扫后的服务体检
 ### 清扫后的服务体检
 
-- 服务全 active：nginx、docker、snapd、ssh、fail2ban（jail: sshd）、chrony、cc-haha-server、awsquick2api、awsquick2api-gateway、irqbalance、fwupd、acpid
+- 服务全 active：nginx、docker、snapd、ssh、fail2ban（jail: sshd）、chrony、awsquick2api、awsquick2api-gateway、irqbalance、fwupd、acpid
+  （cc-haha-server 已于第四轮拆除，不在列）
 - Docker 容器 2 个 healthy：`workbuddy2api`(127.0.0.1:7863)、`workbuddy2api-panel`(127.0.0.1:7868)
-- HTTP 探测：3456→200、17463→200、443→200、3440→401、7864→200、8090→302
+- HTTP 探测（清扫时快照，**cc-haha 拆除前**）：3456→200、17463→200、443→200、3440→401、7864→200、8090→302
+- **拆除后复测**：3456 / 17463 已释放，其余不变
 - **SSH 失败登录 24h = 0 次**；24h error 级日志只剩 `veth not found` 与 `sshd kex_exchange_identification` 噪音
 - 已修：`systemctl reset-failed casa-refresh.service`（孤儿 failed 单元）
 - 可用更新 4 个（未装，避免重启打断）
@@ -372,6 +416,7 @@ Some toolchain resolvers had provisioning failures: foojay
 ├── project/                     2.8 GB  cc-hahaA 源码（mobile/android 工程已 prebuild）
 ├── bun/                         1.2 GB  Bun 1.4.5 运行时
 ├── pipelines/                   177 MB  ★ 无 Gradle APK 打包流水线（第 11 章）
+├── reference/                   576 MB  上游 cc-haha 源码（参考，Desktop UI 移植目标）
 ├── keystore/claude-code.jks      8 KB  签名密钥（alias claudecode）
 ├── out/                                APK 输出目录
 └── logs/                               构建日志
