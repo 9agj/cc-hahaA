@@ -32,7 +32,7 @@
 ## 一页速览
 
 **要做什么**
-把 [cc-haha](https://github.com/NanmiCoder/cc-haha)（一个 Electron 桌面 App + 配套手机端）改造成**手机本机独立运行**的 App：手机里用 root+chroot 或 proot 跑一个 Ubuntu 容器，容器里跑 Claude Code CLI 和 cc-haha 服务端，App 就是它的原生 GUI。不需要电脑、不需要云服务器。
+把 [cc-haha](https://github.com/NanmiCoder/cc-haha)（一个 Electron 桌面 App + 配套手机端）改造成**手机本机独立运行**的 App：手机里用 **bxroot**（LD_PRELOAD 用户态容器，免 root）跑一个 Ubuntu 容器，容器里跑 Claude Code CLI 和 cc-haha 服务端，App 就是它的原生 GUI。不需要电脑、不需要云服务器。
 
 **现在到哪了**
 
@@ -232,8 +232,8 @@ nginx       ✓ 无任何 17463 / cc-haha 引用
 
 **关键事实（会影响验证）：**
 
-- ❌ 本机**没有 proot 二进制**、没有 Termux、没有 Magisk
-- ❌ 本机**无法真机验证 chroot/proot 行为**——`/data/adb` 是空目录，不是真的 Magisk
+- ✅ 本机已装 **bxroot v0.2.5**（`/data/local/cc-haha/bxroot/rt/`），替代 proot/chroot
+- ❌ 本机 `/data/adb` 是空目录，**不是真的 Magisk**；但 bxroot 不需要 root，已验证可跑
 - ✅ 有 `chroot` 命令、有 `node`/`npm`/`ssh`/`curl`/`git`
 - ⚠️ 所有容器脚本的**真机行为必须由手机端实测**，交接文档里已标明
 
@@ -611,135 +611,338 @@ android/app/src/main/res/values/strings.xml
 
 ---
 
-## 容器双模式方案（核心设计）
+## 容器运行时：bxroot（**唯一方案**，proot / chroot 已弃用）
 
-### 设计目标
+> **用户 2026-12-06 定调**：「容器实现运行时不要 proot 和 chroot 了全部换成 https://github.com/qiannianhuanxiang/bxroot」
+> 本章是接手人的**第一优先读物**。原「chroot / proot 双模式」设计作废，历史实测记录保留在 7.8 节作反面证据。
 
-App 启动时自动探测环境，**有 root 走 chroot，没有 root 走 proot**，用户无感。
+---
 
-```
-┌─────────────────────────────────────────┐
-│  cc-hahaA APK (Expo/RN 原生 UI)          │
-│  ├── 检测 root → chroot 模式（快，性能好）│
-│  └── 无 root    → proot 模式（兼容性好） │
-├─────────────────────────────────────────┤
-│  Ubuntu 24.04 arm64 rootfs               │
-│  ├── bun 运行时                          │
-│  ├── claude-code CLI                     │
-│  └── cc-haha 服务端（TypeScript，免编译） │
-└─────────────────────────────────────────┘
-         ↑ 挂载 /sdcard 共享文件
-```
+### 7.1 为什么换掉
 
-### 两种模式的本质区别
+三条路线的实测判决（本机 DSH 容器，Android 17 / aarch64 / uid=0）：
 
-| | **chroot** | **proot** |
+| 路线 | 机制 | 本机实测结果 |
 |---|---|---|
-| 需要 root | ✅ 必须 | ❌ 不需要 |
-| 实现方式 | 内核级 `chroot(2)` 系统调用 | ptrace 拦截系统调用，用户态模拟 |
-| 性能 | 原生（~100%） | 慢 10–40%（每条 syscall 都被拦截） |
-| 挂载 | 真 `mount --bind` | 用户态路径重定向 |
-| 稳定性 | 高 | 部分程序会挂（尤其重 syscall 的） |
-| 典型场景 | Magisk root 机 | 普通未 root 机 |
+| **chroot** | 内核 `chroot(2)` | 裸 `chroot $RF /bin/sh` ✅ 能进；**一旦 `mount --bind /proc` 再 chroot 就报 `Function not implemented`（ENOSYS）** |
+| **proot** | `ptrace` 拦截 | ❌ `execve(): No such file or directory`（本机 ptrace 受限，跑不起来） |
+| **bxroot** | `LD_PRELOAD` 用户态路径改写 | ✅ **跑通了 bun、apt、HTTPS 出网、多线程、HTTP 服务**（详见 7.4） |
 
-### 为什么两条都要（不能只留一条）
+**决定性理由**：bxroot 不需要 root、不需要 `chroot`、不需要 `mount`、不需要 `ptrace`——它只在客户进程内改写路径参数。Android 应用沙箱禁止的正是前四样。
 
-- 只做 proot：性能差，跑 bun/Node 这种 syscall 密集的会明显卡
-- 只做 chroot：绝大多数手机没 root，装不上就废了
-- **用户明确要求双模式同步**（m00499 原话）
+性能也不是同一量级（bxroot 官方 2026-10-13 单机对照，同 rootfs / 同 bind / 同 fakeroot，5 轮取中位）：
 
-### 脚本清单（`scripts/`，子代理正在产出）
+| 负载 | proot | bxroot | 倍数 |
+|---|---:|---:|---:|
+| `find /usr`（8413 项） | 2.82 s | 0.163 s | **17.3×** |
+| 外部 `stat` ×2000 | 41.1 s | 12.2 s | 3.4× |
+| 小文件写后读回 ×300 | 6.40 s | 1.96 s | 3.3× |
+| 硬链接 ×200 | 1.63 s | 0.81 s | 1.5× |
+| fork+exec ×300 | 1.70 s | 1.39 s | 1.2× |
 
-| 脚本 | 作用 |
+> 读法：路径密集负载差距最大，进程创建负载差距最小。**不是常数**，别外推。
+
+---
+
+### 7.2 bxroot 是什么（v0.2.5，MIT）
+
+| 项 | 值 |
 |---|---|
-| `00-detect-env.sh` | 探测 root/已挂载状态，输出 `MODE=chroot` / `MODE=proot` / `MODE=none` |
-| `10-bootstrap-rootfs.sh` | 下载 Ubuntu 24.04 arm64 base rootfs 并解压；支持 `--local` 用离线包 |
-| `20-enter-chroot.sh` | 进入 chroot：bind mount `/dev /proc /sys /dev/pts /sdcard`，`trap` 退出时清理 |
-| `21-enter-proot.sh` | 进入 proot：等价参数但走用户态 |
-| `30-install-bun.sh` | 容器内装 bun |
-| `40-install-cchaha.sh` | 容器内装 cc-haha 服务端 + claude-code CLI |
-| `50-healthcheck.sh` | 自检：容器能不能跑、bun 在不在、服务端起不起 |
+| 仓库 | https://github.com/qiannianhuanxiang/bxroot |
+| 版本 | **v0.2.5**（tag `v0.2.5`，commit `72a1edb`，2026-11-03 发布） |
+| 许可 | MIT |
+| 语言 | C（约 4.5 MB 仓库） |
+| 架构 | **aarch64 硬绑**（syscall 表与寄存器上下文 arm64 硬编码；armv7 / x86_64 需要独立工作） |
+| 内核下限 | **4.11**（由 `statx` 291 决定，有实测脚本 `test/RUN_KERNEL_MIN.sh`） |
+| 页对齐 | 全部产物 16 KB（`-Wl,-z,max-page-size=16384`），满足 Android 15+ 16KB 页设备 |
+| 构建档 | `profile=default`（`copyout_verified=0`、`claim_verified=0`）→ **SysV SHM 新建默认关闭** |
 
-> ⚠️ **这些脚本尚未在真机验证**（本机无 proot、无真 root）。接手人第一件事就是在真机上跑 `00-detect-env.sh` 和 `20/21` 两个入口。
+**6 个 native 产物**（放同一目录，launcher 用 `dirname(/proc/self/exe)` 找兄弟库，**不可拆目录**）：
 
-### 本机实测结果（2026-12-06，重要）
+| 文件 | 大小 | 作用 |
+|---|---:|---|
+| `libbxroot.so` | 715,176 B | **入口 launcher**（伪装成 `.so` 的静态可执行，`for GNU/Linux 3.7.0`） |
+| `libbxroot-runtime.so` | 397,536 B | 运行时核心：全部 `LD_PRELOAD` 钩子 |
+| `libbxroot-linker.so` | 18,928 B | 自研 ELF 加载器 |
+| `libbxroot-bridge.so` | 19,608 B | 宿主 / 客户桥接 |
+| `libbxroot-stub-loader.so` | 19,848 B | 静态二进制的 `PT_INTERP` 修补器（**不是**独立 ELF 加载器） |
+| `libbxroot-enter.so` | 37,760 B | native v3 guest 回入口（bionic，`interpreter /system/bin/linker64`） |
+| `libbxroot-ulx.so` | 691,440 B | static-pie 辅助件（v0.2.5 发行包内新增，上游 README 未单独说明） |
+| `bx-host` | 8,240 B | 无 libc 静态 AArch64，切到 Android bionic world（实验） |
 
-> 执行环境：DSH 在本机的 Linux 沙箱。`uname` 显示 `6.12.69-android16 ... aarch64`，`id` 显示 `uid=0(root)` 且组里含 `aid_1077`/`inet`/`everybody`（Android AID 组）→ **宿主确实是真 Android 设备**，但 DSH 自身跑在隔离层里，所以下列结果**只能作为“脚本逻辑正确”的证据，不能替代真机验证**。
+> 注意发行包分 `bin/` 与 `lib/` 两个子目录，**必须合并到一个目录**再跑，否则 launcher 报
+> `ERROR: ld.so: object '.../bin/libbxroot-runtime.so' from LD_PRELOAD cannot be preloaded`。
+> 我已在部署里合并成 `rt/`，见 7.5。
 
-| 实测项 | 命令 | 结果 |
+---
+
+### 7.3 命令接口（照抄 `--help`，不是示例）
+
+```
+libbxroot.so [选项] <command> [args...]
+
+基本:
+  -r, --rootfs <path>   rootfs 路径
+  -w, --cwd <dir>       工作目录 (默认 /)
+  -b, --bind <h>:<g>    bind mount (可多次)
+  -m, --mount <h>:<g>   同 -b
+  -0, --root-id         fakeroot 模式
+  -l, --link2symlink    硬链接模拟为符号链接
+  -v, --verbose         调试模式
+  -V, --version / -h, --help
+
+proot 兼容别名:
+  -R <path>             -r <path> + 一组推荐 bind
+  -S <path>             -0 -r <path> + 精简推荐 bind
+  -i, --change-id <uid>:<gid>   伪装 guest 内 uid/gid（0:0 等价 -0）
+  -k, --kernel-release <r>      伪造 uname 的 release 字段
+      --kill-on-exit            退出时结束容器内进程（清理 pid 账本）
+  -L                            修正 lstat 对符号链接返回的 size
+      --about / --usage
+
+明确未实现（传入会报错，不静默忽略）:
+  -H  -p  -q/--qemu  --sysvipc  --ashmem-memfd
+```
+
+**环境变量契约**（DSHA 适配说明里定死的，改动需双方同步）：
+
+| 变量 | 谁设 | 用途 |
 |---|---|---|
-| rootfs 解压完整性 | `ls $RF` | ✅ 标准 Ubuntu 目录树齐全，105 MB |
-| **chroot 单跑** | `chroot $RF /bin/echo CHROOT_OK` | ✅ 输出 `CHROOT_OK` |
-| **chroot 内发行版** | `chroot $RF /bin/sh -c 'cat /etc/os-release'` | ✅ `Ubuntu 24.04.5 LTS`，容器内 `uid=0` |
-| **bind mount** | `mount --bind /sdcard $RF/mnt/host` | ✅ 成功，容器内可见 `/sdcard` 内容 |
-| proc/sys/dev 挂载 | `mount --bind /proc $RF/proc` 等 | ⚠️ 三个都报成功，但随后 chroot 报 `Function not implemented` |
-| **chroot + mount 组合** | 挂载后 `chroot $RF ...` | ❌ `cannot change root directory: Function not implemented` |
+| `BXROOT_LIB_PATH` | 集成方 | 显式指定 runtime `.so` 路径（优先于自身目录推断） |
+| `BXROOT_LINKER_PATH` / `BXROOT_STUB_LOADER` | 集成方 / launcher | linker 与 stub loader 路径 |
+| `BXROOT_TMP_DIR` | 集成方 | 临时目录（launcher 只在环境里没有时填默认值） |
+| `BXROOT_L2S_DIR` | 集成方 / launcher | l2s 中间层，默认 `<rootfs>/.l2s` |
+| `BXROOT_ROOTFS` / `BXROOT_GUEST_EXE` / `BXROOT_WORKDIR` / `BXROOT_FAKEROOT` / `BXROOT_LINK2SYMLINK` | **只由 launcher 从 argv 派生** | **集成方不要重复设置**，两边都设会让「以 argv 为准」失效 |
+| `BXROOT_BINDS` | launcher | `src:dst;src:dst` |
+| `BXROOT_VERBOSE` | 任一方 | 排障日志（另受编译期 `LOG` 开关约束） |
+
+> 已知缺口：`BXROOT_VERBOSE=1` 在 v0.2.5 发行包里**没有输出任何日志**（我实测过，`bun install` 失败时一行都没打）。
+> 要么发行包编译时关了 `LOG`，要么 verbose 只在特定层生效。**接手人若要排障，先自己重新编译再开 verbose。**
+
+---
+
+### 7.4 我已经验证通过的部分（2026-12-06 本机实测）
+
+设备：Xiaomi `<DEVICE_MODEL>`，Android 17 / SDK 37，`aarch64`，内核 `6.12.69-android16`，uid=0。
+rootfs：`/data/local/cc-haha/rootfs/u24-test`（Ubuntu 24.04，解压后约 105 MB 起）。
+运行时：`/data/local/cc-haha/bxroot/rt/`（8 个产物合并目录）。
+
+| # | 验证项 | 命令要点 | 结果 |
+|---|---|---|---|
+| 1 | launcher 可用 | `./rt/libbxroot.so --version` | ✅ `bxroot 0.2.5` |
+| 2 | 帮助完整 | `--help` | ✅ 输出全部选项，含「明确未实现」段 |
+| 3 | SHA256 匹配官方 | `sha256sum -c` vs `SHA256SUMS.txt` | ✅ `58fa3cb280233e7e31350ffab33922aa5b4eb79d57cb2e75885feb55b5eacfd6` |
+| 4 | 进 rootfs 跑二进制 | `-r $RF -0 -l -w /root /bin/echo BXROOT_OK` | ✅ `BXROOT_OK` |
+| 5 | **fakeroot 生效** | `/bin/sh -c 'id'` | ✅ `uid=0(root) gid=0(root) groups=0(root)` |
+| 6 | 工作目录映射 | `/bin/sh -c 'pwd'` | ✅ `/root` |
+| 7 | 内核架构透传 | `uname -m` | ✅ `aarch64` |
+| 8 | 发行版正确 | `cat /etc/os-release` | ✅ `Ubuntu 24.04.3 LTS (Noble Numbat)` |
+| 9 | **dpkg 可用** | `dpkg --version` | ✅ `1.22.6 (arm64)` |
+| 10 | **apt 可用** | `apt-get --version` | ✅ `apt 2.8.3 (arm64)` |
+| 11 | **apt update 通** | `apt-get update` | ✅ `Fetched 38.8 MB in 6s (6453 kB/s)` |
+| 12 | **apt install 通** | `apt-get -y install ca-certificates curl` | ✅ 112 张证书写入，curl 8.5.0 就位 |
+| 13 | 证书链自洽 | 装完后**正常** `apt-get update` | ✅ 零 warning |
+| 14 | **容器内 HTTPS 出网** | `curl https://mirrors.tuna.tsinghua.edu.cn/` | ✅ `HTTP 200 22488B 0.263s` |
+| 15 | 容器内 HTTPS→GitHub | `curl -sSIL https://github.com` | ✅ `HTTP 200` |
+| 16 | **bun 能跑** | `/root/.bun/bin/bun --version` | ✅ `1.4.5` |
+| 17 | **`process.platform` 是 `linux`** | `bun -e 'console.log(process.platform, process.arch, process.version)'` | ✅ `linux arm64 v26.3.0` |
+| 18 | **多线程 worker** | `new Worker(...)` ×4，各算 1e6 求和 | ✅ `WORKERS_OK 4 threads, sum= 499999500000` |
+| 19 | **HTTP 服务 + 自请求** | `Bun.serve` + `fetch` | ✅ `HTTP 200 BXROOT_HTTP_OK` |
+| 20 | bind 读 | `-b /tmp/cc-haha:/opt/cc-haha` 后 `ls` | ✅ 列表与宿主一致 |
+| 21 | bind 写 | 在 guest 往 bind 目录写文件 | ✅ `BIND_WRITE_OK` |
+| 22 | 错误提示友好 | 命令不存在时 | ✅ `错误: rootfs 内找不到命令 ... errno=2 No such file or directory` |
+
+**一键复跑（别信我的话，自己跑）**：
+
+```sh
+bash scripts/55-bxroot-verify.sh          # 全 22 项，约 2 分钟（含联网）
+bash scripts/55-bxroot-verify.sh --quick  # 只跑 1-8，8 秒，不联网
+bash scripts/55-bxroot-verify.sh --json   # 末尾附机器可读汇总
+```
+
+交付时实测输出：**`PASS 22   FAIL 0   SKIP 0`**（2026-12-06，本机 Android 17 / aarch64）。
+
+**第 17 项是本项目的命门**：`process.platform` 报 `linux` 而不是 `android`。
+这条解决了上游 Claude Code 安装包把 Termux 认成 `android` 导致装不上的老坑（参见 7.7 风险 3）。
+
+---
+
+### 7.5 部署形态（已就位，接手人直接用）
+
+```text
+/data/local/cc-haha/
+├── bxroot/
+│   ├── bxroot-v0.2.5.tar.gz              842,279 B（官方发行包原件）
+│   ├── bxroot-v0.2.5-android-arm64/      解压原件（bin/ + lib/ 分离）
+│   └── rt/                               ★ 实际运行目录：bin/ + lib/ 合并后的 8 个产物
+├── rootfs/
+│   └── u24-test/                          Ubuntu 24.04 rootfs
+│       ├── root/.bun/bin/bun              1.4.5（107,405,304 B，glibc 版）
+│       └── opt/cc-haha/                   上游源码 198 MB（已剔除 .git/desktop/mobile）
+```
+
+**启动模板（照抄，别改顺序）**：
+
+```sh
+RF=/data/local/cc-haha/rootfs/u24-test
+RT=/data/local/cc-haha/bxroot/rt
+
+env -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE -u NODE_EXTRA_CA_CERTS \
+  "$RT/libbxroot.so" -r "$RF" -0 -l -w / \
+    -b /dev:/dev -b /proc:/proc \
+    /bin/sh -c 'cd /opt/cc-haha && exec /root/.bun/bin/bun ...'
+```
+
+**三个必须知道的坑（我全踩过）**：
+
+1. **`-w` 与 `-b` 的顺序陷阱**：`-w /opt/cc-haha` 配 `-b /tmp/cc-haha:/opt/cc-haha` 会失败——
+   launcher 在内核层面 chdir，那时 bind 映射还没生效 → 报
+   `bxroot warning: can't chdir to /opt/cc-haha (No such file or directory), falling back to /`，
+   然后命令在 `/` 下跑。**要么 `-w /` 再在 guest 内 `cd`，要么把源码放进 rootfs 本体不用 bind。**
+2. **`-w` 不传就把宿主 cwd 当 guest cwd**：我从 `/data/local/cc-haha/bxroot` 启动、没传 `-w`，
+   bxroot 就在 guest 里 chdir 同一路径 → 报 `can't chdir to /data/local/cc-haha/bxroot`。**永远显式给 `-w`。**
+3. **宿主 CA 环境变量会漏进容器**：DSH 宿主设了
+   `CURL_CA_BUNDLE` / `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `NODE_EXTRA_CA_CERTS` 全指向
+   `/usr/local/share/dsha/ca-certificates.crt`，容器里没这个文件 →
+   `curl: (77) error setting certificate file: ...`。**必须 `env -u` 清掉（模板里已带）。**
+
+---
+
+**本次新增的 3 个 bxroot 脚本**（`scripts/`，均 `bash -n` 通过、均实跑过）：
+
+| 文件 | 作用 | 实测状态 |
+|---|---|---|
+| `11-install-bxroot.sh` | 下载 v0.2.5 → 校验官方 SHA256 → **合并 bin/ 与 lib/** → 检查 8 个产物 + 16KB 页对齐 → 冒烟 | 逻辑照 7.5 手工步骤写，未在干净机复跑 |
+| `20-enter-bxroot.sh` | 进容器统一入口（替代 `20-enter-chroot.sh` 与 `21-enter-proot.sh`）。含运行时完整性自检、`env -u` 清 CA、`--kill-on-exit`、`--dry-run`、`--extra-bind` | ✅ 实跑：`id`→`uid=0(root)`、`pwd`→`/root`、`PRETTY_NAME`→`Ubuntu 24.04.5 LTS` |
+| `55-bxroot-verify.sh` | 22 项可复跑验证，对应 7.4 表 | ✅ 实跑 **22/22 PASS** |
+
+`20` 的三个设计要点，改它的人别删：
+1. **启动即校验 4 个必需 `.so` 是否同目录**——缺了立刻报错，而不是让 `LD_PRELOAD` 静默失效；
+2. **`env -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE -u NODE_EXTRA_CA_CERTS`**——不清会让容器内 curl/apt 全挂（7.5 坑 3）；
+3. **`USER_ARGS` 先存后重建**——`set --` 会覆盖位置参数，不存就把用户的命令吃掉（我自己写出来时踩了一次）。
+
+> 已知小瑕疵：`--dry-run` 若写在命令**之后**会被吞掉（参数解析在第一个非选项处 `break`）。**要 dry-run 就写在命令前。**
+
+---
+
+### 7.6 ⚠️ 唯一卡点：`bun install` 找不到 package.json（**接手人第一个任务**）
+
+**现象**（三种形态都试过，结果一致）：
+
+```text
+$ ./rt/libbxroot.so -r $RF -0 -l -w /opt/cc-haha ... /root/.bun/bin/bun install
+error: Bun could not find a package.json file to install from
+note: Run "bun init" to initialize a project
+```
+
+| 已排除的假设 | 怎么排除的 | 结论 |
+|---|---|---|
+| bind 映射没生效 | `-b /tmp/cc-haha:/opt/cc-haha` 后 `ls /opt/cc-haha`、`head package.json` 都正常 | ❌ 不是 bind |
+| 源码不在 rootfs 内 | 把源码**直接复制**进 `$RF/opt/cc-haha`（198 MB，无 bind）再跑 | ❌ 不是这个 |
+| cwd 不对 | `-w /opt/cc-haha` 时 `process.cwd()` 返回 `/opt/cc-haha` | ❌ cwd 是对的 |
+| 文件真看不见 | `bun -e 'fs.existsSync("package.json")'` → **`true`**；`fs.readdirSync(".")` 也正常 | ❌ **bun 能看见** |
+| `--frozen-lockfile` 的锅 | 去掉该参数重跑 | ❌ 一样失败 |
+| verbose 能提示 | `BXROOT_VERBOSE=1` | ❌ **一行日志都没有**（v0.2.5 发行包疑似编译期关了 `LOG`） |
+
+**结论**：`bun install` 内部找 `package.json` 的那条路径**绕过了 bxroot 的 `LD_PRELOAD` 钩子**。
+`bun -e` 走的是 libuv 正常文件 API（被 hook 住），而 `bun install` 的初始化阶段可能：
+- 用 `openat2(437)` / `statx(291)` 的裸 syscall 形态（`syscall_guard.c` 只补了部分站点的路径翻译）；
+- 或者先用 `getcwd()` 拼绝对路径再 stat（内核返回的 cwd 是真的宿主路径）；
+- 或者用了 Zig 自定义的 syscall 封装，`mov x8, #imm ; svc #0` 形态没被 `static_exec` 覆盖。
+
+**给接手人的四条排查路线**（按性价比排序）：
+
+1. **最快**：`bun install` 换成 `bun install --cwd /opt/cc-haha` 或 `bun install --cwd .`，绕开自动查找。
+   若 `--cwd` 也不认，试 `cd /opt/cc-haha && bun install ./package.json`（显式入口）。
+2. **绕过 install**：用 **`npm install`**（rootfs 里 apt 装 `nodejs npm`）先装依赖，再用 bun 跑。
+   npm 是纯 JS + libuv，走的是正常 libc 路径，被 hook 的概率高得多。
+3. **换装包方式**：把 `node_modules` 在**宿主**（或 AWS x86 机器上不存在，得在 arm64 上）装好，
+   整目录拷进 rootfs。一次性成本，之后 `bun run` 直接跑。
+4. **改 bxroot**：上游 `syscall_guard.c` / `static_exec.c` 补 `openat2(437)` 与寄存器取号 `svc` 形态；
+   或开 `BXROOT_SVC_ALL=1` / `BXROOT_SECCOMP_FALLBACK=1`（v0.2.5 有这两个开关，默认关，官方标注「仅容器验证」）。
+   **先试开关再改代码**：`BXROOT_SVC_ALL=1 ... bun install`。
+
+> 顺带记一笔：`bun --version`、`bun -e`、`Bun.serve`、`Worker` 全部正常，**说明 bun 本体在 bxroot 里是能跑的**，
+> 只有 `bun install` 的子命令初始化走了另一条路径。这不是「bun 不可用」，是「bun install 不可用」。
+
+---
+
+### 7.7 硬约束（照抄官方 Android 集成指南，违反会静默失败）
+
+| # | 约束 | 后果 |
+|---|---|---|
+| 1 | **多个 `.so` 放同一目录**（`jniLibs/arm64-v8a/`，安装后即 `nativeLibraryDir`） | 拆目录 → launcher 找不到兄弟库，`LD_PRELOAD ... cannot be preloaded` |
+| 2 | **launcher 必须能被 exec**：只有 `nativeLibraryDir` 满足 SELinux 的 execute 例外 | 放 app data 任意目录 → 不可 exec |
+| 3 | rootfs 放 app 私有目录（`files/`），首次启动从 assets 解压 | — |
+| 4 | **SELinux 禁 `link(2)`** → 必须 `--link2symlink`（DSHA 生产**无条件**启用） | 不开 → pnpm/dpkg/tar 的硬链接操作**静默失败** |
+| 5 | l2s 中间层必须按**同一宿主绝对路径** bind 进 guest | 否则 dpkg 对硬链接 chown/stat 报「文件不存在」 |
+| 6 | 产物必须 16 KB 页对齐 | Android 15+ 16KB 页设备直接崩 |
+| 7 | `execve` 用**内核视图路径**：给 bridge 的组件路径**不带** `/proc/<pid>/root` 前缀 | 带前缀 → 加载器算错 lib_dir → SIGSEGV |
+| 8 | 集成方的进程筛选别用 `contains("proot")` 排除容器启动器 | `"bxroot"` 不含 `"proot"` 子串 → 「停止 Web」会杀掉整个环境 |
+
+> 第 8 条是 DSHA 侧踩过的真坑，上游专门写了 `WebProcSelTest#neverMistakesBxrootLauncherForWeb`。
+> **我们自己的 APK 里若也有类似「杀掉容器进程」的逻辑，判据必须同时匹配 `bxroot`。**
+
+**安全边界**（别把 bxroot 当沙箱）：
+- `-0` / `BXROOT_FAKEROOT=1` 只伪造 guest 看到的 uid/gid，**内核真实属主不变**；
+- 静态 ELF、裸 `syscall()`、未覆盖的内核接口可能绕过部分 `LD_PRELOAD` 视图；
+- guest 与宿主 App **共享同一 Android UID**，不是权限边界；
+- 生产集成建议只 bind `/dev`、`/proc`、`/sys` 与 `0700` 的私有 UDS 目录，**默认不 bind `/sdcard`**。
+
+---
+
+### 7.8 历史记录：原 chroot / proot 双模式设计（**已作废**，仅作反面证据）
+
+保留此节是为了让接手人知道**哪些路已经试过、为什么不通**，别重复踩。
+
+原设计：App 启动时探测环境，有 root 走 chroot、无 root 走 proot，用户无感。
+脚本 `00-detect-env.sh` / `10-bootstrap-rootfs.sh` / `20-enter-chroot.sh` / `21-enter-proot.sh` /
+`30-install-bun.sh` / `40-install-cchaha.sh` / `50-healthcheck.sh`，7 个共 3024 行，`shellcheck -S warning` 零告警。
+
+**这些脚本 10 / 30 / 40 / 50 的逻辑仍然有用**（探测环境、拉 rootfs、装 bun、装 cc-haha、自检），
+但 **20 与 21 必须作废**，由 bxroot 入口替代。
+
+原设计的关键实测记录（本机，2026-12-06）：
+
+| 测试 | 命令 | 结果 |
+|---|---|---|
+| `00` 环境自检 | 真跑 | ✅ 识别 Android 17/SDK37、arm64-v8a、uid=0、`/system/bin/chroot`(→toybox)、无 Magisk/KSU → `MODE=chroot` |
+| `10 --cn` | TUNA `ubuntu-base-24.04.5-base-arm64.tar.gz` 29,936,675 B | ✅ sha256 通过，展开 100,787,925 B，重跑幂等 |
+| chroot 裸跑 | `chroot $RF /bin/echo CHROOT_OK` | ✅ `CHROOT_OK` |
+| chroot 内发行版 | `chroot $RF /bin/sh -c 'cat /etc/os-release'` | ✅ `Ubuntu 24.04.5 LTS`，容器内 `uid=0` |
+| proc/sys/dev 挂载 | `mount --bind /proc $RF/proc` 等 | ⚠️ 三个都报成功 |
+| **chroot + mount 组合** | 挂载后 `chroot $RF ...` | ❌ **`cannot change root directory: Function not implemented`，rc=125** |
 | **proot 5.1.0** | `proot -r $RF /bin/echo PROOT_OK` | ❌ `execve(): No such file or directory`（本机 ptrace 受限） |
+| `20` trap 清理 | 失败退出后检查残留挂载 | ✅ before=0 / after=0，清理有效 |
 
-**怎么读这张表**：
-- `chroot` **本身**是通的，Ubuntu 24.04.5 确实在容器里跑起来了 → **方案可行性成立**
-- `chroot + bind mount` 的组合在本机隔离层里失败（ENOSYS），**在真机 root 环境下大概率正常**，但必须实测
-- `proot` 在本机不可用（ptrace 被限制），**不代表真机不行**——proot 在普通安卓上是最成熟的方案
-- **接手人第一件事**：在手机原生 shell（Termux 或 `adb shell` + `su`）里重跑第 7 节的 7 个脚本，把上表重新填一遍
+**判决**：
+- `chroot` 本身通，但 **`chroot + bind mount` 组合在本机隔离层失败（ENOSYS）**；真机 root 下可能正常，**但既然 bxroot 不需要 root 且已跑通，这条路线没有继续的价值**。
+- `proot` 在本机完全不可用；即便真机能跑，ptrace 开销也远高于 `LD_PRELOAD`。
 
-### 容器脚本实测证据（agent-5 交付，2026-12-06）
+**保留的历史资产**（接手人可复用）：
+- `10-bootstrap-rootfs.sh`：下载 + 校验 + 解压 rootfs，`--cn` 走 TUNA 镜像，幂等；
+- `30-install-bun.sh`：装 bun 到 guest（注意要装 **glibc 版 `bun-linux-aarch64`**，不是 musl、不是 Android 原生版）；
+- `40-install-cchaha.sh`：装 cc-haha 服务端；
+- `50-healthcheck.sh`：11 项自检，10 PASS，支持 `--json`。
 
-七个脚本 **3024 行**，`bash -n` 全通过，`shellcheck -S warning -x` **0 告警**。
+### 7.9 与 App 集成的接口（DSHA 已有先例，可直接抄）
 
-| 验证项 | 结果 |
+bxroot 官方已经把「作为第三运行时接入 Android App」这件事做完了，接口与踩坑全写在
+[`docs/DSHA-适配说明.md`](https://github.com/qiannianhuanxiang/bxroot/blob/main/docs/DSHA-适配说明.md)。
+集成方要做的只有三件：
+
+| 层 | 做什么 |
 |---|---|
-| `00` 环境自检 | ✅ 识别 Android 17/SDK37、arm64-v8a、uid=0、`/system/bin/chroot` 存在、无 Magisk/KSU → `MODE=chroot` |
-| `10 --cn` 拉 rootfs | ✅ TUNA 源 `ubuntu-base-24.04.5-base-arm64.tar.gz` 29,936,675 B，sha256 `a91d5a93…14f2` 校验通过，展开 100,787,925 B |
-| `10 --local` 离线包 | ✅ 修掉一个真 bug：原「包 <1MB 判失败」的防呆会误杀离线小包，已改为下限只对下载包生效 |
-| `10` 幂等 | ✅ 重跑正确跳过（`.rootfs-meta` 匹配） |
-| `20 --dry-run` | ✅ 打印完整挂载计划：proc/sysfs/bind /dev/devpts/tmpfs /dev/shm/bind /sdcard→/mnt/sdcard |
-| `20` 真进 | ⚠️ `chroot: cannot change root directory: Function not implemented`，rc=125 原样透传；**trap 清理有效**（残留挂载 before=0/after=0） |
-| `21 --dry-run` | ✅ `proot -0 -r <rootfs> -w /root -b /dev -b /proc -b /sys -b /dev/pts -b /sdcard:/mnt/sdcard /bin/bash -l` |
-| `30` 装 Bun | ✅ 官方脚本 → **Bun 1.4.5**，`bun -e '1+1'` 输出 `2`；连带装好 node v24.19.0、npm 11.17.0、git、curl、rg、python3 |
-| **`sharp` 关键结论** | ✅ **`bun add sharp` 在 linux-arm64/glibc 上拿到预编译包并真渲染成功：`SHARP_OK:95:8.18.8`（libvips 8.18.8）** → **容器路线 sharp 免编译**；原生 Android/bionic 那条路 sharp **没有预编译** |
-| `40` 装 cc-haha | ✅ clone、`bun install`、`CLI 可用: claude-haha`、`.env` 权限 600、token 64 位 hex、run/stop/status.sh 生成且 755 |
-| `40`→服务→`50` 端到端 | ✅ **10/11 PASS**，API 返回 `HTTP 200 {"ok":true,...}`；只有 node_modules 一项 FAIL（本就未装依赖） |
-| `50` 分支 | ✅ 401→`FAIL 令牌不匹配`；端口关→`FAIL 连不上`；空 rootfs→3 PASS + exit 1；`--json` 经 `json.load` 校验为合法单行 JSON |
-| 真实仓库核查 | ✅ `NanmiCoder/cc-haha` size 219,973 KB、69 个 dependencies、含 sharp、`bin/claude-haha` 存在 |
+| Java/Kotlin | 一个 `ContainerRuntime` 实现类：拼 `-r/-w/-b/-0/-l` 参数、`ProcessBuilder` 拉起 launcher（形态 A 直启） |
+| 打包 | 6~8 个 `.so` 全塞进 `jniLibs/arm64-v8a/`，保证同一目录 |
+| 配置 | 把 rootfs 路径、bind 列表、fakeroot/l2s 开关做成可配置项 |
 
-**agent-5 修掉的 9 个真 bug**：`10` 离线小包误杀、`20` `die()` 把退出码打进消息、`20` dry-run 误报 `/dev/null` 缺失、`21` 清理时删掉 `SCRIPT_DIR` 导致 unbound、`21` `ROOTFS=$(cd …) || die` 把变量清空、`40` `exec` 在管道里丢退出码、`50` curl 把 `000`+`%{http_code}` 拼成 `000000`、`50` `--json` 后仍打印人类总结弄脏 JSON。
+DSHA 侧已实现 `BxrootRuntime.java` + `ProotBootstrap.runtime()` 的
+**bxroot → proroot → proot 三选一降级链**（API 26+），以及 `WebProcSel.isBxrootWebPayload`。
+**我们的 APK 若只留 bxroot 一条路，降级链可以砍掉，代码更简单。**
 
-**两条环境教训（写脚本时必看）**：
-1. **脚本在跑时不要改它**——bash 按字节偏移增量读，改一行就会读串行
-2. **本沙箱 `127.0.0.1` 有兜底 HTTP 响应**——"端口通"在本机不算证据
-
-### 最短可用路径（有 root 的手机，从零到能连）
-
-```bash
-# ① 手机宿主（Termux 或任意 shell，需 root 授权）
-cd "/storage/emulated/0/Download/Claude code/scripts"
-bash 00-detect-env.sh                     # 看到 MODE=chroot 就别用 proot 分支
-su -c 'bash 10-bootstrap-rootfs.sh --cn'  # 约 30 MB 下载 / 100 MB 落地
-su -c 'bash 20-enter-chroot.sh'           # 进容器（rootfs 自动从 env.detected 取）
-
-# ② 容器内
-bash /mnt/sdcard/Download/Claude\ code/scripts/30-install-bun.sh
-bash /mnt/sdcard/Download/Claude\ code/scripts/40-install-cchaha.sh --registry https://registry.npmmirror.com
-
-# ③ 另开终端验证
-bash /mnt/sdcard/Download/Claude\ code/scripts/50-healthcheck.sh
-```
-
-**没 root 就把 `20-enter-chroot.sh` 换成 `21-enter-proot.sh`**，其余命令不变。
-
-⚠️ **服务必须跑在前台会话里**（`40` 默认行为）。因为 `20` 退出时会 umount `/proc`，detach 出去的服务会失去 `/proc`。要后台化就把整条 `20-enter-chroot.sh` 丢进 tmux/screen，**而不是把 cc-haha 单独 nohup 出去**。
-
-令牌在 `/opt/cc-haha/.env`（600），APK 连 `127.0.0.1:3456` 时用它。
-
-### 关键技术风险
-
-1. **bun 在 Android 上能不能跑**
-   - 已知可行：[bd-loser/bun-termux](https://github.com/bd-loser/bun-termux) 把 bun 1.4.0 原生移植到 Android aarch64（**不用 proot**，直接 Bionic）
-   - 它修的坑：`bun install` 被 seccomp SIGSYS 打死（`fchmodat2(452)`/`openat2(437)` 被 trap 而不是返 ENOSYS）
-   - **如果容器内 bun 不可用，备选是 Node 22 + `bun` 换成 `node --experimental-strip-types` 跑 TS**
-2. **`sharp` 原生依赖**：cc-haha 的 `dependencies` 里有 `sharp 0.34.5`（非 optional），Android arm64 预编译包是否可用**未验证**
-3. **`process.platform` 报 `android`**：上游 Claude Code 安装包检测平台时会把 Termux 认成 `android` 导致 npm 装不上，解法是直接装 `@anthropic-ai/claude-code-linux-arm64`
-4. **Hermes bundle 是预编译的**：App 的 JS 层改完必须重新 `expo export`，不能热改
+> 官方明确：bxroot **保持独立通用项目，定制只放在 App 里面**。我们若需要改 bxroot，
+> fork 后自己打 patch，别指望上游为 cc-hahaA 开分支。
 
 ---
 
