@@ -333,7 +333,9 @@ if [ "$JSON" = 1 ]; then
         name=${R_NAME[$i]//\"/}; det=${R_DETAIL[$i]//\"/}
         printf '{"item":"%s","status":"%s","detail":"%s"}' "$name" "${R_STAT[$i]}" "$det"
     done
-    printf ']}\n'
+    # 末尾补 total/summary/ok 三个字段：调用方（比如手机端 UI）只看这几个就够了
+    printf '],"total":%d,"summary":"%d/%d 通过","ok":%s}\n' \
+        "$TOTAL" "$PASS_N" "$TOTAL" "$([ "$FAIL_N" -eq 0 ] && echo true || echo false)"
 fi
 
 # --json 模式到这里就结束：后面的人类可读总结会把 JSON 弄脏
