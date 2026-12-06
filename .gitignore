@@ -26,3 +26,8 @@ keystore/
 Thumbs.db
 *.log
 *.bak-v1
+
+# 文档备份
+docs/*.bak*
+*.bak
+*.bak-*
