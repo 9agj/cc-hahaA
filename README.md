@@ -115,7 +115,7 @@ bash /root/cc-hahaA-build/bin/build.sh    # Gradle 全量构建
 bash /root/cc-hahaA-build/bin/sign-apk.sh # 签名 → out/cc-hahaA.apk
 ```
 
-> ⚠️ **内存要求 4 GB 以上**：`:app:minifyReleaseWithR8` 阶段需要 4–6 GB 独占堆。
+> ✅ **3.8 GB 内存实测足够**：完整构建（含 R8）实测 **22 分 06 秒**跑完 863 个 task。R8 阶段会**静默 10–20 分钟不打印进度**，属正常，判活看 CPU 与堆活跃度，不要 kill。
 > 3.8 GB 机器会卡住，可用 `android.enableMinifyInReleaseBuilds=false` 应急（APK +15–25 MB）。
 
 ---
@@ -129,7 +129,7 @@ bash /root/cc-hahaA-build/bin/sign-apk.sh # 签名 → out/cc-hahaA.apk
 | 容器运行时切 bxroot | ✅ 已跑通 22/22，卡在 `bun install` |
 | JS 层重打包（Hermes bundle 替换） | ✅ 跑通（178 MB APK 可装可开） |
 | 无 Gradle 打包流水线 | ✅ 迁入并实测 `BUILD_OK` |
-| **应用名改 cc-hahaA** | 🔄 卡在 R8 内存（需 ≥4 GB 堆） |
+| **应用名改 cc-hahaA** | ✅ **已出包**（22m 6s / R8 生效 / 57.4 MB / 真机可启动） |
 | 正式开发 | ⛔ 待接手 |
 
 详见 `docs/00-总交接文档.md`（完整版，含凭证）或 `HANDOFF.md`（脱敏版）。

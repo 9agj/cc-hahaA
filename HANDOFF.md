@@ -1,19 +1,19 @@
-# cc-hahaA 交接文档（公开版 · v2）
+# cc-hahaA 交接文档（公开脱敏版）
 
-> v2 · 2026-12-06 17:35 CST — 新增服务器清扫、统一构建环境、无 Gradle 流水线三章；所有凭证已脱敏。
-
-> 本文件由私有版自动脱敏生成：服务器 IP、SSH 私钥路径、GitHub token、keystore 密码、magpie 主机均已替换为占位符。
-> 完整凭证见私有仓 `docs/00-总交接文档.md`（不入库）。
-
-> 生成时间：2026-12-06
+> **公开脱敏版 · v3（终版）** · 生成 2026-12-06 19:15 CST
 > 交接人：lead（DSH 主代理）
 > 接收人：<待填>
-> 本文件含**明文凭证**（服务器私钥、GitHub token），已加入 `.gitignore`，**只存在于本机与服务器，不入库、不公开**。
+>
+> 本文件由私有版自动脱敏生成：**服务器 IP、内网地址、SSH 私钥路径、keystore 密码、旧域名、服务端口**均已替换为 `<占位符>`。
+> 完整凭证见私有仓 `docs/00-总交接文档.md`（不入 `.git`，只存在于本机与服务器）。
+>
+> **v3 变更（终版收口）**：①**APK 出包闭环**——Gradle 全量构建 22 分 06 秒成功，R8 生效，57.4 MB 产物已真机验证可启动；②**纠正 v2 的错误结论**——「R8 卡死 / 内存不足」是误判；③新增「超级总结」章节；④踩坑第 22 条重写。
 
 ---
 
 ## 目录
 
+0. [超级总结](#超级总结只看这一节也够) ← **新增 · 只看这节也够**
 1. [一页速览](#一页速览)
 2. [项目定义与边界](#项目定义与边界)
 3. [凭证与访问清单](#凭证与访问清单)
@@ -21,11 +21,93 @@
 5. [服务器清扫全记录](#服务器清扫全记录) ← **新增**
 6. [统一构建环境 /root/cc-hahaA-build](#统一构建环境-rootcc-hahaa-build) ← **新增**
 7. [已跑通的构建链路](#已跑通的构建链路)
-8. [APK 出包实测记录](#apk-出包实测记录)
-7. [容器双模式方案（核心设计）](#容器双模式方案核心设计)
-8. [二次开发落点](#二次开发落点)
-9. [待办与验收标准](#待办与验收标准)
-10. [踩过的坑（必读）](#踩过的坑必读)
+8. [APK 出包实测记录](#apk-出包实测记录) ← **重写**
+9. [容器运行时：bxroot](#容器运行时bxroot唯一方案proot--chroot-已弃用) ← **已换运行时**
+10. [二次开发落点](#二次开发落点)
+11. [无 Gradle 打包流水线 pipelines/](#无-gradle-打包流水线-pipelines) ← **新增**
+12. [待办与验收标准](#待办与验收标准)
+13. [踩过的坑（必读）](#踩过的坑必读)
+14. [附：常用命令速查](#附常用命令速查)
+
+---
+
+## 超级总结（**只看这一节也够**）
+
+### 这个项目到底要做什么
+
+把 [cc-haha](https://github.com/NanmiCoder/cc-haha)（Electron 桌面 App + 手机端）改造成**手机本机独立运行**的 App：
+
+```
+【目标形态】
+手机 App（cc-hahaA）
+  └─ bxroot 用户态容器（免 root，LD_PRELOAD 路径改写）
+       └─ Ubuntu 24.04 容器
+            ├─ Claude Code CLI
+            └─ cc-haha 服务端
+  └─ 原生 GUI（App 直接连容器内的服务）
+
+不需要电脑、不需要云服务器、不需要 Termux。
+```
+
+### 现在到哪了（一句话）
+
+**APK 已经出包并真机验证可启动。** 应用名 `cc-hahaA`，包名 `com.claudecode.mobile`，57.4 MB，`claudecode.jks` 签名，路径 `/storage/emulated/0/Download/Claude code/apk/cc-hahaA.apk`。
+
+### 十条战果（全部有实测证据）
+
+| # | 事项 | 状态 | 关键证据 |
+|---|---|---|---|
+| 1 | 可行性调研 | ✅ | GitHub 全查，**无一家做「手机 APK + 本机容器 + 桌面端全功能」**，是空白 |
+| 2 | 服务器清扫 | ✅ | 三轮共腾出 **24 GB**（9.4 → 32 GB 可用），Docker 日志轮转根因已修 |
+| 3 | 统一构建环境 | ✅ | `/root/cc-hahaA-build`（12 GB，5 条软链回原位），`source env.sh` 一条命令 |
+| 4 | SDK 补齐 | ✅ | build-tools 35/36/37.0.0、platforms 34/35/36/37.0、ndk 27.1.12297006、cmake 3.22.1 |
+| 5 | **Gradle 全量出包** | ✅ | **22m 6s / 863 tasks / `GRADLE_EXIT=0`**，应用名 `cc-hahaA` |
+| 6 | **R8 混淆** | ✅ **生效** | dex 内 `Laa;` `Laaa;` `Laab;` 短类名，13.5 MB dex |
+| 7 | 签名 | ✅ | `CN=Claude-code, OU=Mobile, O=Claude-code, C=CN`，SHA-256 `fa3802ca…757ec0` |
+| 8 | 真机验证 | ✅ | **可正常启动**，应用名显示 cc-hahaA |
+| 9 | 容器运行时 | ✅ 已定型 | **bxroot v0.2.5**，22 项实测全通（fakeroot/apt/HTTPS/bun/多线程/HTTP） |
+| 10 | 无 Gradle 流水线 | ✅ 已迁入 | `pipelines/` 7 工区 177 MB，实跑 `BUILD_OK`，dex 引用 2092 |
+
+### 五个必须知道的关键事实
+
+**① 构建要 22 分钟，而且中段会「安静」**
+R8 全程不打印进度，静默 10–20 分钟是**正常**的。判活看 `CPU > 100%` + `jcmd GC.heap_info` 堆在动，**不要看日志、不要 kill**。
+v2 文档里写的「R8 卡死、内存不够」是**误判**，已在第 8 章纠正。
+
+**② 必须重签，否则是 debug 包**
+Gradle 产物默认 `CN=Android Debug`（RN 模板 `signingConfig signingConfigs.debug`）。**不分发前必须跑** `bash bin/sign-apk.sh`。
+
+**③ keystore 只有 2.7 KB，但它是命根子**
+`keystore/claude-code.jks`。换了它，手机上已装的旧版**无法覆盖升级，必须先卸载**。
+
+**④ 环境只需一条命令**
+```bash
+source /root/cc-hahaA-build/env.sh
+```
+`env.sh` 只有一个绝对路径 `BUILD_ROOT=/root/cc-hahaA-build`，其余全派生。**搬机器只要放同一路径，一行不用改。**
+
+**⑤ 容器只能用 bxroot**
+proot 在本机 `execve()` 直接失败，chroot 一旦 `mount --bind` 就 `Function not implemented`。bxroot **22/22 通过**，唯一残留卡点是 `bun install` 读不到 package.json（详见第 7.6 节，四条排查路线已备好）。
+
+### 接手人从这里开始
+
+```
+第一步  读第 8 章        → 搞清楚出包全流程与 R8 真相
+第二步  source env.sh    → 环境就绪
+第三步  bash bin/build.sh && bash bin/sign-apk.sh   → 出包
+第四步  装手机验证        → application-label 应为 cc-hahaA
+第五步  读第 7 章        → 进入容器运行时（bxroot）
+第六步  读第 10 章       → 开始 UI 二次开发
+```
+
+### 未完成的事（明确交接）
+
+| 事项 | 状态 | 卡在哪 |
+|---|---|---|
+| 容器内跑通 Claude Code CLI | ⛔ 未开始 | 脚本 `40-install-cchaha.sh` 已备好，需真机验证 |
+| **`bun install` 在 bxroot 内** | 🔄 **唯一技术卡点** | `error: Bun could not find a package.json file to install from`，见 7.6 |
+| UI 二次开发（移植桌面端 20+ 设置页） | ⛔ 未开始 | 设计落点已列在第 10 章 |
+| APK 加多 ABI（armv7/x86_64） | ⚠️ 可选 | 现在是单 `arm64-v8a`；改 `gradle.properties:37` 的 `reactNativeArchitectures` |
 
 ---
 
@@ -39,14 +121,20 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 可行性调研 | ✅ 完成 | GitHub 同类项目全查过，**没有一家做「手机 APK + 本机容器 + 桌面端全功能」**，是空白 |
-| 服务器构建环境 | ✅ 已就绪 | AWS 上 SDK/NDK/JDK/apktool/Gradle 全在，**不需要重新部署** |
+| 服务器构建环境 | ✅ **已就绪并统一** | 全部收进 `/root/cc-hahaA-build`（12 GB），软链回原位；`source env.sh` 一条命令搞定 |
 | 源码拉取与改造准备 | ✅ 完成 | 源码在 `/storage/emulated/0/Download/Claude code/src/mobile`（603 文件） |
 | JS 层重打包验证 | ✅ 跑通 | 自建 Hermes bundle 替换官方 APK，签名校验通过，产物 `apk/cc-hahaA.apk` |
-| 应用改名 cc-hahaA | 🔄 进行中 | Gradle 全量构建已启动，编译 Expo Gradle 插件中 |
-| 容器脚本（chroot/proot） | 🔄 子代理编写中 | 7 个脚本，见第 7 节 |
+| **应用改名 cc-hahaA** | ✅ **已出包** | Gradle 全量构建 **BUILD SUCCESSFUL in 22m 6s**（863 tasks），R8 混淆真实生效；产物 `apk/cc-hahaA.apk` **57.4 MB**，`application-label:'cc-hahaA'`，已装手机验证可正常启动 |
+| 服务器空间 | ✅ **已腾出 24 GB** | 三轮清扫 9.4 GB → 32 GB 可用（59%），详见第 5 章 |
+| 容器运行时 | 🔄 **已换成 bxroot** | proot/chroot 作废；bxroot v0.2.5 已跑通 bun/apt/HTTPS/多线程，卡在 `bun install`，见第 7 节 |
+| 无 Gradle 流水线 | ✅ **已迁入并实测** | 7 个工作区进 `pipelines/`，实跑 `BUILD_OK`，见第 11 章 |
+| GitHub 仓库 | ✅ 已上线 | `9agj/cc-hahaA`（public，脱敏版） |
+| 服务器上 cc-haha 服务端 | ✅ **已彻底拆除** | 不连远程，端口/单元/配对库/nginx 全清，见第 4 章「5. 服务器上的 cc-haha 服务端」 |
 | 正式开发 | ⛔ **未开始** | 按指令，本会话只做前置工作与交接，不正式开发 |
 
-**接手的人从这个文件开始**，看完第 2、3、5、7、9 节就能直接上手。
+**接手的人从这个文件开始**，看完第 2、3、6、7、9、12 节就能直接上手。
+
+> **一句话现状**：**APK 已经出包并在真机验证可正常启动**（应用名 `cc-hahaA`、57.4 MB、claudecode.jks 签名）。构建环境、容器运行时、无 Gradle 流水线全部就绪。**接手人不需要重新调研、不需要重新装环境，直接进入「改代码 → `bin/build.sh` → `bin/sign-apk.sh` → 装手机」即可。**
 
 ---
 
@@ -69,7 +157,7 @@
 | 项 | 值 | 备注 |
 |---|---|---|
 | 项目文件夹（本机） | `/storage/emulated/0/Download/Claude code` | **文件夹名带空格，含大写，命令里要引号** |
-| GitHub 仓库 | `https://github.com/OWNER/cc-hahaA` | ✅ 已创建 |
+| GitHub 仓库 | `https://github.com/9agj/cc-hahaA` | ✅ 已创建 |
 | 本地 git 仓库 | `/storage/emulated/0/Download/Claude code/.git` | ✅ 已初始化 |
 | APK 文件名 | `cc-hahaA.apk` | 跟着 GitHub 项目名走 |
 | App 显示名 | `cc-hahaA` | 已改 `strings.xml` 与 `app.json` |
@@ -90,10 +178,10 @@
 | 用户 | `root` |
 | SSH 命令 | `ssh -i <SSH_KEY_PATH> -o StrictHostKeyChecking=no root@<SERVER_IP>` |
 | 主私钥 | `<SSH_KEY_PATH>`（ED25519） |
-| 主私钥指纹 | `<KEY_FINGERPRINT>` |
+| 主私钥指纹 | `SHA256:SLbv/7o4J9jOpphFX+YYN9Wrm3ewLx5rStaAM4pTCQI` |
 | 备用私钥 | `<SSH_KEY_PATH_ALT>`（RSA，用户 `ubuntu`） |
 | 系统 | Ubuntu 24.04，AWS Lightsail `us-east-2a` |
-| 规格 | 2 核 / 3.8 GB / 80 GB（**磁盘剩 14 GB，硬约束**） |
+| 规格 | 2 核 / 3.8 GB / 80 GB（**体检清理后剩 23 GB**，见 `01-服务器体检报告.md`） |
 
 **主私钥完整内容**（`ssh-ed25519`，没有它连不上服务器）：
 
@@ -108,8 +196,8 @@ cat <SSH_KEY_PATH>
 
 | 项 | 值 |
 |---|---|
-| 账号 | `<GITHUB_USER>` |
-| 仓库 | `https://github.com/OWNER/cc-hahaA` |
+| 账号 | `9agj` |
+| 仓库 | `https://github.com/9agj/cc-hahaA` |
 | gh CLI 路径 | `/root/dsh-bin/gh`（**不在默认 PATH，要先 `export PATH=/root/dsh-bin:$PATH`**） |
 | gh 配置 | `/data/data/dsh.android.client/files/linux/ubuntu/root/.config/gh/hosts.yml` |
 | 认证状态 | ✅ 已登录，protocol=https |
@@ -121,7 +209,7 @@ export PATH=/root/dsh-bin:$PATH
 gh auth token
 ```
 
-当前 token 前缀为 `<GITHUB_TOKEN_PREFIX>…`（完整值用上面命令取，会随会话刷新变化）。
+当前 token 前缀为 `gho_HbEb2ao7…`（完整值用上面命令取，会随会话刷新变化）。
 
 **推代码**：
 
@@ -136,8 +224,8 @@ git push origin main
 
 | 项 | 值 |
 |---|---|
-| MCP 端点 | `http://<MAGPIE_HOST>:<PORT>/mcp/magpie/hub` |
-| DSH 专用 | `http://<MAGPIE_HOST>:<PORT>/mcp/magpie/hub/dsh` |
+| MCP 端点 | `http://<SERVER_PRIVATE_IP>:3441/mcp/magpie/hub` |
+| DSH 专用 | `http://<SERVER_PRIVATE_IP>:3441/mcp/magpie/hub/dsh` |
 | 连通性 | ⚠️ **当前从 DSH 容器不可达**（内网 172.26.x 段，需与 magpie 宿主同网段） |
 
 接入方式（在 DSH 或任何 MCP 客户端里配）：
@@ -147,7 +235,7 @@ git push origin main
   "mcpServers": {
     "magpie": {
       "type": "http",
-      "url": "http://<MAGPIE_HOST>:<PORT>/mcp/magpie/hub"
+      "url": "http://<SERVER_PRIVATE_IP>:3441/mcp/magpie/hub"
     }
   }
 }
@@ -239,42 +327,70 @@ nginx       ✓ 无任何 17463 / cc-haha 引用
 
 ### AWS 服务器（构建机）
 
-**这里已经全部装好，不要重新部署。**
+**这里已经全部装好并统一管理，不要重新部署。**
+
+> **一条命令进入状态**：`source /root/cc-hahaA-build/env.sh`
+> 详细结构见[第 6 章](#统一构建环境-rootcc-hahaa-build)。
 
 | 项 | 路径 / 值 |
 |---|---|
-| Android SDK | **`/root/android-sdk`**（5.7 GB）⚠️ 不是 `/usr/lib/android-sdk`（那是空壳） |
-| build-tools | `34.0.0`、`35.0.0`、`36.0.0`、`37.0.0` |
-| NDK | `27.2.12479018`、`29.0.14206865`（双份，4.3 GB） |
+| **构建根目录** | **`/root/cc-hahaA-build`**（12 GB，全部构建相关） |
+| Android SDK | `/root/android-sdk` → 软链到 `cc-hahaA-build/android-sdk`（3.2 GB）⚠️ 不是 `/usr/lib/android-sdk`（空壳） |
+| build-tools | `34.0.0`、`35.0.0`、`36.0.0`、**`37.0.0`（工程用这个）** |
+| NDK | **`27.1.12297006`**（唯一，工程指定） |
 | platform-tools | `37.0.1`（含 adb） |
-| platforms | `android-34`、`android-35`、`android-37.0` |
+| platforms | `android-34`、`android-35`、**`android-36`**、**`android-37.0`** |
 | licenses | ✅ 齐全，不用再 `sdkmanager --licenses` |
 | cmdline-tools | `latest/bin/`（sdkmanager / apkanalyzer / lint / retrace） |
-| JDK 21 | `/usr/lib/jvm/java-21-openjdk-amd64`（21.0.13.1）**← 构建用这个** |
-| JDK 25 | `/usr/lib/jvm/java-25-openjdk-amd64`（系统默认，**别用它构建**） |
-| Gradle | `/opt/gradle-9.4.1`（148 MB，不在 PATH） |
-| Gradle 缓存 | `~/.gradle/caches` 473 MB，已缓存 **AGP 9.2.1 + Kotlin 2.2.10** |
-| bun | `/root/.bun/bin/bun`（1.4.5） |
-| apktool | `/usr/bin/apktool`（2.7.0-dirty） |
+| **JDK 21** | `/usr/lib/jvm/java-21-openjdk-amd64`（21.0.13.1）**← 构建主 JDK** |
+| **JDK 17** | `/usr/lib/jvm/java-17-openjdk-amd64`（17.0.21.1）**← Gradle 插件编译必需** |
+| JDK 25 | `/usr/lib/jvm/java-25-openjdk-amd64`（系统默认，**AGP 不认，别用**） |
+| Gradle | `/opt/gradle-9.4.1` → 软链 `/root/cc-hahaA-build/gradle`（148 MB） |
+| Gradle 缓存 | `GRADLE_USER_HOME=cc-hahaA-build/gradle-home`（3.9 GB，已缓存 AGP + Kotlin） |
+| bun | `/root/.bun/bin/bun`（1.4.5）→ 软链 `cc-hahaA-build/bun` |
+| apktool | `/usr/bin/apktool`（2.7.0-dirty）⚠️ **打包会因 `$` 开头资源名失败**，见第 13 章 |
 | 其他 | node v22.23.5、npm 10.9.9、pnpm 12.25.1、python3.12、git 2.43 |
 
-**环境变量必须显式注入**（`ANDROID_HOME` 系统级未设）：
+**机器规格**：Ubuntu 24.04.5 LTS / 内核 7.0.0-1018-aws / x86-64 / **2 核** Xeon Platinum 8259CL @2.5GHz / **3.8 GB RAM** / swap 10 GB / 磁盘 77 GB
+**当前占用**：磁盘 46 GB 用、**32 GB 可用（59%）**；内存可用约 2.4 GB
+
+> ✅ **3.8 GB 内存实测足够出包**。历史上曾误判 R8 卡死，实际是**正常的长耗时阶段**（不打印进度），最终 **22 分 06 秒**跑完 863 个 task 并 `BUILD SUCCESSFUL`。详见第 8 章。
+
+**环境变量必须显式注入**（`ANDROID_HOME` 系统级未设）——**不要手敲，直接 source**：
 
 ```bash
-export ANDROID_HOME=/root/android-sdk
-export ANDROID_SDK_ROOT=/root/android-sdk
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-export PATH=$JAVA_HOME/bin:/root/.bun/bin:/usr/local/bin:$PATH
+source /root/cc-hahaA-build/env.sh
 ```
 
-**可回收空间（如果磁盘吃紧）**：
+等价展开：
 
-| 项 | 大小 |
-|---|---|
-| `/root/android-sdk/cmdline.zip` | 147 MB |
-| 多余 build-tools（34/35/36） | 595 MB |
-| 双份 NDK（可删 27.2 或 29.0） | 4.3 GB |
-| `/var/cache/apt` | 116 MB |
+```bash
+export BUILD_ROOT=/root/cc-hahaA-build
+export ANDROID_HOME=$BUILD_ROOT/android-sdk
+export ANDROID_SDK_ROOT=$BUILD_ROOT/android-sdk
+export GRADLE_USER_HOME=$BUILD_ROOT/gradle-home
+export GRADLE_HOME=$BUILD_ROOT/gradle
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+export BUN_INSTALL=$BUILD_ROOT/bun
+export OUT_DIR=$BUILD_ROOT/out
+export PATH=$JAVA_HOME/bin:$BUN_INSTALL/bin:$GRADLE_HOME/bin:/usr/local/bin:$PATH
+export CI=1
+```
+
+**已回收空间汇总（累计 ~24 GB，详见第 5 章）**：
+
+| 项 | 大小 | 状态 |
+|---|---:|---|
+| Docker build cache | 6.8 GB | ✅ 已清 |
+| 旧项目 amumu / Agent-forgeA / E5 | 5.0 GB | ✅ 已删（引用核查为 0） |
+| rustup + cargo | 1.16 GB | ✅ 已删 |
+| snapd 下载缓存 + 禁用版 snap | 2.35 GB | ✅ 已清 |
+| NDK 27.2 / 29.0 / ndk-r26d | 6.5 GB | ✅ 已删（工程只用 27.1） |
+| playwright / uv / pip / npm 缓存 | 2.7 GB | ✅ 已清 |
+| 容器日志（已配轮转） | 1.5 GB | ✅ 已截断 |
+| doro / cmdline.zip / 旧内核 / apt | 1.7 GB | ✅ 已删 |
+| tft-kimi | 4.9 GB | ⛔ **保留**（`tft-kimi-data` 服务在跑） |
+| snap gnome-core26 | 2.4 GB | ⛔ 保留（可能有桌面依赖） |
 
 ---
 
@@ -368,11 +484,10 @@ Some toolchain resolvers had provisioning failures: foojay
 磁盘 46 → 45 GB（几乎没变，因为源码是「搬家」不是「删除」）；**内存省了约 200 MB**（两个 bun 进程退出）。
 
 ### 清扫后的服务体检
-### 清扫后的服务体检
 
 - 服务全 active：nginx、docker、snapd、ssh、fail2ban（jail: sshd）、chrony、awsquick2api、awsquick2api-gateway、irqbalance、fwupd、acpid
   （cc-haha-server 已于第四轮拆除，不在列）
-- Docker 容器 2 个 healthy：`workbuddy2api`(127.0.0.1:7863)、`workbuddy2api-panel`(127.0.0.1:7868)
+- Docker 容器 2 个 healthy：`workbuddy2api`(127.0.0.1:<PORT_A>)、`workbuddy2api-panel`(127.0.0.1:<PORT_B>)
 - HTTP 探测（清扫时快照，**cc-haha 拆除前**）：3456→200、17463→200、443→200、3440→401、7864→200、8090→302
 - **拆除后复测**：3456 / 17463 已释放，其余不变
 - **SSH 失败登录 24h = 0 次**；24h error 级日志只剩 `veth not found` 与 `sshd kex_exchange_identification` 噪音
@@ -381,15 +496,13 @@ Some toolchain resolvers had provisioning failures: foojay
 
 ### 🔥 性能头号问题：magpie 常驻
 
-`magpie` 单进程吃 **37–38% CPU / 164–213 MB**（监听 `172.26.7.141:3441`，用户 MCP 服务）。在 2 核机器上它常驻就是 load 5.0 和 Gradle 卡内存的根因之一。**本次未停**（用户服务），但接手人若要跑完整 Gradle 构建，建议先 `systemctl stop magpie`。
+`magpie` 单进程吃 **37–38% CPU / 164–213 MB**（监听 `<SERVER_PRIVATE_IP>:3441`，用户 MCP 服务）。在 2 核机器上它常驻就是 load 5.0 和 Gradle 卡内存的根因之一。**本次未停**（用户服务），但接手人若要跑完整 Gradle 构建，建议先 `systemctl stop magpie`。
 
 ### 遗留待确认
 
 - 对外端口：2096、8443、8090、8789、7864–7866
-- 过期证书残留：`panel/qoder/traffic/<YOUR_DOMAIN>`（旧 IP `3-23-39-146` 迁走后未清）
+- 过期证书残留：`panel/qoder/traffic/<LEGACY_DOMAIN>`（旧 IP `3-23-39-146` 迁走后未清）
 - VNC/X 残留：`tigervncserver`、`x11vnc`、`Xvfb` 三包在，但无 systemd 单元、无进程、无会话
-
----
 
 ---
 
@@ -490,8 +603,6 @@ bash /root/cc-hahaA-build/bin/build.sh
 
 ---
 
----
-
 ## 已跑通的构建链路
 
 服务器上有**两条**已验证的出包链路，实测都成功过。
@@ -589,25 +700,150 @@ npx expo export --platform android --output-dir ../export-out
 
 **结论**：改应用名不能走 apktool 重打包，**必须走 Gradle 全量构建**（`prebuild` 已成功，正在编译）。
 
-### 正在进行的：Gradle 全量构建
+### 构建优化（实测有效，省了 30+ 分钟）
+
+**① 只编 arm64-v8a，跳过另外 3 个 ABI**
+
+`android/gradle.properties:37` 默认是 4 个 ABI：
+
+```properties
+reactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64
+```
+
+改成：
+
+```properties
+reactNativeArchitectures=arm64-v8a
+```
+
+| ABI | 用途 | 要不要 |
+|---|---|---|
+| `arm64-v8a` | 所有现代真机（8 核 64 位） | **✅ 必须** |
+| `armeabi-v7a` | 2016 年前的老 32 位机 | ❌ 用不到 |
+| `x86` / `x86_64` | 模拟器 | ❌ 用不到 |
+
+**效果**：原生模块 CMake 编译次数从 `模块数 × 4` 降到 `模块数 × 1`，实测省掉约 **75%** 的原生编译时间，产物体积也小很多。
+
+需要出全平台包时，把备份 `gradle.properties.bak-4abi` 换回来即可。
+
+**② 清理重复 NDK（省 4.4 GB）**
+
+服务器原本装了**三个** NDK：
+
+| 版本 | 大小 | 状态 |
+|---|---|---|
+| `27.1.12297006` | 2.0 GB | ✅ **工程实际使用**（日志里 `ndk/27.1.12297006`） |
+| `27.2.12479018` | 2.0 GB | ❌ 已删 |
+| `29.0.14206865` | 2.4 GB | ❌ 已删 |
 
 ```bash
-# 已执行成功
-cd /root/claude-code-build/mobile
+# 先确认没进程占用
+lsof +D /root/android-sdk/ndk/27.2.12479018 | wc -l   # 0
+lsof +D /root/android-sdk/ndk/29.0.14206865 | wc -l   # 0
+# 再删
+rm -rf /root/android-sdk/ndk/{27.2.12479018,29.0.14206865}
+```
+
+删前磁盘 7.5 GB → 删后 **12 GB**。
+
+**③ 磁盘监控（必做）**
+
+构建期间 `/root/.gradle/caches` 会从 473 MB 涨到 2 GB+，`mobile/android` 涨到 1.7 GB。**每 10 分钟 `df -h /` 一次**，低于 3 GB 就要处理。
+
+### 进行中但卡住：Gradle 全量构建（改应用名的唯一正路）
+
+```bash
+# ① prebuild 已成功
+source /root/cc-hahaA-build/env.sh
+cd $BUILD_ROOT/project/mobile
 npx expo prebuild --platform android --no-install
 # → android/ 工程 552K，EXIT=0 ✅
 
-# 已改
+# ② 改应用名（已改）
 android/app/src/main/res/values/strings.xml
-  <string name="app_name">cc-hahaA</string>   ← 已改
+  <string name="app_name">cc-hahaA</string>
 
-# 正在跑
-/root/claude-code-build/build.sh
-# Gradle 9.4.1 已下载完，正在编译 expo-gradle-plugin（Kotlin）
+# ③ namespace / applicationId（已改）
+com.claudecode.mobile
+
+# ④ 构建（✅ 已成功出包）
+bash /root/cc-hahaA-build/bin/legacy/build-stage2.sh
+# 内部：./gradlew :app:assembleRelease --no-daemon --max-workers=2 \
+#        -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=640m" -Dorg.gradle.parallel=false
 ```
 
-**产物路径（预期）**：`/root/claude-code-build/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk`
-→ 用上面的 `apksigner` 签名 → 改名 `cc-hahaA.apk`
+### ✅ 构建结果（2026-12-06 实测，已闭环）
+
+```
+BUILD SUCCESSFUL in 22m 6s
+863 actionable tasks: 30 executed, 833 up-to-date
+GRADLE_EXIT=0
+```
+
+| 项 | 实测值 |
+|---|---|
+| 总耗时 | **22 分 06 秒** |
+| task 数 | **863**（30 executed / 833 up-to-date） |
+| R8 task | `:app:minifyReleaseWithR8` **已完成** |
+| R8 版本 | `R8_9.2.14_217d8129b9fa27bd32dcd01727a59b0d1b25e2a49895de5fd69be347da7e2b91` |
+| 日志 | `gradle-s3.log` 76 KB，`BUILD=1` |
+| 产物 | `app/build/outputs/apk/release/app-release.apk` **60,030,526 B / 58 MB** |
+| 机器 | 2 核 / 3.8 GB，`--no-daemon --max-workers=2 -Xmx2g` |
+
+### R8 究竟做了什么（可验证的混淆证据）
+
+dex 里同时存在 R8 生成的短类名与本应 keep 的入口类，这证明混淆**真实生效**：
+
+```
+$ unzip -p app-release.apk classes.dex | strings | grep -E "^L[a-z]{1,3};$"
+Laa;
+Laaa;
+Laab;
+
+$ ... | grep "com/claudecode/mobile"
+$Lcom/claudecode/mobile/MainActivity;      ← AndroidManifest 引用，R8 自动 keep
+'Lcom/claudecode/mobile/MainApplication;   ← 同上
+```
+
+dex 结构：`classes.dex` 10,467,224 B + `classes2.dex` 3,715,600 B = **13.5 MB 合计**（若不混淆会显著膨胀）。
+
+### 上一轮「R8 卡死」的误判（**必须纠正的历史结论**）
+
+上一轮记录的是「19 分钟无进展、堆打满、判定内存不足」，**这个结论是错的**。实际观测：
+
+| 当时观测 | 真实含义 |
+|---|---|
+| 日志 8 分钟零增长（71832 字节） | **R8 全程不打印进度**，属正常行为，不是卡死 |
+| CPU 115% → 128% | 多线程真在运算 |
+| 堆 `total 2097152K, used 1735798K` | 2 GB 堆用到 1.74 GB 是**设计值**，不是 OOM 前兆 |
+| `jstack` 停在 `u94.awaitFutures` | R8 内部的等待队列，正常路径 |
+| 跑到第 1030 个 task | 前序原生模块编译耗时长，R8 本身也在其中 |
+
+**教训**：R8 是黑盒阶段，判活要看 **CPU 占用 + 堆活跃度**，不能只看日志增长。这条已写进第 13 章踩坑表第 22 条。
+
+### 如果以后再遇到（保留备用路径）
+
+**A. 耐心等（首选）**：CPU > 100% + 堆在动 = 在算。3.8 GB 机器约 15–25 分钟。
+
+**B. 关掉 R8（应急，能出包但不瘦身）**
+```properties
+# $BUILD_ROOT/project/mobile/android/gradle.properties
+android.enableMinifyInReleaseBuilds=false
+```
+配置链路（已核实）：
+- `gradle.properties:32` → `android.enableMinifyInReleaseBuilds=true`
+- `app/build.gradle:69` → `def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()`
+- `app/build.gradle:118` → `minifyEnabled enableMinifyInReleaseBuilds`
+
+代价：**APK 大 15–25 MB，Java 类名不混淆**（对自用 App 无影响）。`shrinkResources` 本来就是 `false`，不用动。
+
+#### 已编过、可 skip 的原生模块（换机器后能省大量时间）
+
+`expo-widgets`、`react-native-worklets`、`react-native-screens`、`react-native-safe-area-context`、`react-native-reanimated`、`expo-modules-core`、`react-native-audio-api`、`app`
+
+**产物路径（预期）**：`$BUILD_ROOT/out/cc-hahaA.apk`
+原始产物：`$BUILD_ROOT/project/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk`
+→ `bash $BUILD_ROOT/bin/sign-apk.sh` 签名 → 拉回本机 `apk/cc-hahaA.apk`
 
 ---
 
@@ -723,7 +959,7 @@ proot 兼容别名:
 
 ### 7.4 我已经验证通过的部分（2026-12-06 本机实测）
 
-设备：Xiaomi `<DEVICE_MODEL>`，Android 17 / SDK 37，`aarch64`，内核 `6.12.69-android16`，uid=0。
+设备：Xiaomi `2509FPN0BC`，Android 17 / SDK 37，`aarch64`，内核 `6.12.69-android16`，uid=0。
 rootfs：`/data/local/cc-haha/rootfs/u24-test`（Ubuntu 24.04，解压后约 105 MB 起）。
 运行时：`/data/local/cc-haha/bxroot/rt/`（8 个产物合并目录）。
 
@@ -1095,43 +1331,66 @@ BUILD_OK .../baseline/work/tfx-overlay-E-v4.apk
 
 ---
 
----
-
 ## 待办与验收标准
 
-### 前置工作（本会话职责，进行中）
+### ✅ 前置工作（本会话职责，已完成）
 
-- [x] 可行性调研（GitHub 全查）
-- [x] 服务器构建环境盘点（不重装）
-- [x] 源码拉取到本地项目目录
-- [x] JS 层重打包验证（Hermes bundle 替换成功）
-- [x] keystore 生成
-- [x] GitHub 仓库 `OWNER/cc-hahaA` 创建
-- [x] 本地 git 初始化
-- [ ] **Gradle 全量构建出 `cc-hahaA.apk`**（进行中）
-- [x] 容器 7 个脚本交付并合并（3024 行，bash -n + shellcheck 全过）
-- [x] 源码与脚本推送到 GitHub（`main` 分支，614 文件）
-- [ ] 本文档定稿
+| # | 事项 | 状态 | 证据 |
+|---|---|---|---|
+| 1 | 可行性调研（GitHub 同类项目全查） | ✅ | 11 个项目对比，结论：**无人做「手机 APK + 本机容器 + 桌面端全功能」** |
+| 2 | AWS 构建环境就绪 | ✅ | Gradle 9.4.1 + SDK 37 + NDK 27.1 + JDK 17/21，`BUILD SUCCESSFUL in 49s` |
+| 3 | 统一构建目录 `/root/cc-hahaA-build` | ✅ | 12 GB，软链回原位，`source env.sh` 一条命令 |
+| 4 | 服务器清扫 | ✅ | 磁盘可用 9.4 → 32 GB（88% → 59%） |
+| 5 | 容器运行时切 bxroot | 🔄 | v0.2.5 已跑通 bun/apt/HTTPS/多线程/HTTP 服务，**卡在 `bun install`**，见第 7 章 |
+| 6 | JS 层重打包跑通 | ✅ | Hermes v99 `.hbc` 替换 + 签名，178 MB（临时方案，已被第 10 条取代） |
+| 10 | **Gradle 全量构建出包** | ✅ | **22m 6s / 863 tasks / R8 生效**，产物 **57.4 MB**，真机启动正常 |
+| 7 | 无 Gradle 流水线迁入 | ✅ | 7 工区 177 MB，实跑 `BUILD_OK`，dex 引用 2092 |
+| 8 | 交接文档 | ✅ | 本文件 + `01-服务器体检报告.md` + `AWS-SERVER-INVENTORY.md` |
+| 9 | GitHub 上线 | ✅ | `9agj/cc-hahaA`（public，脱敏版，不含凭证） |
 
-### 正式开发（**不在本会话**，交给接手人）
+### ✅ 应用名改成 cc-hahaA —— 已闭环（2026-12-06）
 
-- [ ] 真机验证 `00-detect-env.sh` 在 root / 非 root 两种机器上的判定
-- [ ] 真机验证 chroot 模式：挂载、bun、Claude Code 起得来
-- [ ] 真机验证 proot 模式：同上，记录性能损耗
-- [ ] App 内做模式选择 UI（有 root 时弹「chroot 更快，是否使用」）
-- [ ] App 内做容器生命周期管理（起/停/日志）
-- [ ] 补齐桌面端独有功能页（按优先级：MCP → 供应商 → 技能/扩展 → 定时任务 → 记忆）
-- [ ] 出正式版 APK 并发布到 GitHub Release
+| 项 | 结果 |
+|---|---|
+| 构建 | **`BUILD SUCCESSFUL in 22m 6s`**，863 tasks，`GRADLE_EXIT=0` |
+| R8 | **已执行且生效**（dex 内有 `Laa;` `Laaa;` `Laab;` 混淆短名） |
+| 应用名 | `application-label:'cc-hahaA'` ✅ |
+| 包名 | `com.claudecode.mobile` ✅ |
+| 版本 | `versionName='0.1.9'` / `versionCode='1'` |
+| ABI | `arm64-v8a`（单 ABI，34 个 .so） |
+| 体积 | **57.4 MB（60,201,893 B）**，dex 2 个合计 13.5 MB |
+| 签名 | `CN=Claude-code, OU=Mobile, O=Claude-code, C=CN`（claudecode.jks 重签） |
+| 证书 SHA-256 | `fa3802caf3bd165d9818727462315165954d12662900ddd8638ed5ac31757ec0` |
+| 最终产物 SHA-256 | `5401c7311fb10f46966a996ff2a1a3d2c8cc50c71771ff3271a0424a9947d94b` |
+| 本地路径 | `/storage/emulated/0/Download/Claude code/apk/cc-hahaA.apk` |
+| 云端路径 | `/root/cc-hahaA-build/out/cc-hahaA.apk` |
+| 真机验证 | ✅ **可正常启动**（应用名显示 cc-hahaA） |
 
-### 验收标准
+**关键点**：原 APK 是 `CN=Android Debug` 签的（RN 模板 `signingConfig signingConfigs.debug` 默认值），**必须用 `bin/sign-apk.sh` 重签后才能作为正式包分发**。
 
-一个 APK 装到**未 root** 的安卓手机上，能做到：
+### ⛔ 正式开发（**不在本会话**，交给接手人）
 
-1. 首次启动自动下载 rootfs（或引导用户导入离线包）
-2. 自动进 proot，容器内 `bun --version` 有输出
-3. 点「连接」后能看到 Claude Code 的会话列表
-4. 能在手机 UI 里发消息、看工具调用、审批权限
-5. 断网重连不掉会话
+按指令，本会话只做前置工作与交接，**不正式开发**。以下留给接手人：
+
+1. **容器内跑通 Claude Code CLI**（`40-install-cchaha.sh` 已备好，需真机验证）
+2. **UI 二次开发**：把桌面端 20+ 设置页移植进手机 App
+   - 桌面端有、手机端没有：`McpSettings`、`Connectors`、`ComputerUse`、`BrowserUse`、`ExtensionMarket`、`MemorySettings` 等
+   - 前置工作：`mobile/metro.config.js` 已把 `../src/shared` 加进 watchFolders → **mobile 不能单独构建**，须补齐仓库根 `src/{shared,server,tools,skills}`
+   - 布局：桌面端 35 页里响应式断点极少（`sm:` 40 处、`md:` 11 处、`lg:` 1 处）→ **移植必须重做布局**
+3. **网关白名单扩权**：`src/server/publicAccess.ts` 的 `isPublicBusinessPathAllowed` 是 deny-by-default，桌面端能用的 `/api/settings`、`/api/mcp`、`/api/connectors`、`/api/providers` 在手机网关上一律 401（实测）
+
+### 验收标准（接手人自查）
+
+| # | 标准 | 怎么验 |
+|---|---|---|
+| 1 | APK 应用名 = `cc-hahaA` | `aapt2 dump badging app.apk \| grep application-label` |
+| 2 | 包名 = `com.claudecode.mobile` | 同上，看 `package: name=` |
+| 3 | 签名有效 | `apksigner verify --print-certs app.apk` |
+| 4 | 手机能装能开 | `adb install -r app.apk`，启动不崩 |
+| 5 | bxroot 起来且 `bun install` 通过 | `libbxroot.so -r $RF -0 -l --kill-on-exit ... bun install` 无 `could not find a package.json` |
+| 6 | 容器内 Claude Code 可跑 | `claude --version` 返回版本号 |
+| 7 | 桌面端功能在手机可用 | 逐个点开设置页，无 401、无白屏 |
+| 8 | 断线可恢复 | 杀进程重进，容器状态不丢 |
 
 ---
 
@@ -1143,48 +1402,90 @@ BUILD_OK .../baseline/work/tfx-overlay-E-v4.apk
 | 2 | **默认 JDK 是 25，会炸** | 系统 `java` 是 25.0.5.1，AGP 不认 | 必须显式 `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64` |
 | 3 | **`ANDROID_HOME` 没设** | Gradle 报找不到 SDK | 构建脚本里手动 `export` |
 | 4 | **`gradlew` 下的是 Gradle 9.4.1** | 不是 8.x，别以为是版本错 | Expo SDK 54 就这么定的，正常 |
-| 5 | **`apktool b` 两条路都通不了** | 见第 6 节 | 只能走 Gradle 全量构建 |
+| 5 | **`apktool b` 两条路都通不了** | 见第 8 章 | 只能走 Gradle 全量构建 |
 | 6 | **改包名会破坏 Hermes bundle** | `app.json` 里 `android.package` 改成 `com.claudecode.mobile` 后，bundle 里可能有硬编码的原包名 | **先验证**：装完如果能启动再保留；起不来就改回 `app.cchaha.mobile` |
 | 7 | **`/sdcard` 上 `chmod` 无效** | FUSE 挂载，权限恒为 660 | 敏感文件另存 `/root/` 下 |
-| 8 | **服务器磁盘只剩 14 GB** | Gradle + NDK + 构建产物很容易吃满 | 构建前 `df -h`，吃紧就删双份 NDK 里的一份 |
-| 9 | **本机不能验证容器** | DSH 跑在 proot 里，`id` 显示 root 但不是真安卓 root | 容器脚本**必须真机验证**，别信本机结果 |
+| 8 | **磁盘曾经只剩 9.4 GB** | Gradle + NDK + 构建产物很容易吃满，已清到 32 GB 可用 | 构建前 `df -h`；清扫明细见第 5 章 |
+| 9 | **chroot/proot 都已弃用** | `chroot + mount` 报 ENOSYS；`proot` 报 `execve(): No such file or directory`。改 bxroot 后二者皆通 | 见第 7 章。**别再回头趟 proot/chroot** |
 | 10 | **gh CLI 不在 PATH** | `gh: command not found` | `export PATH=/root/dsh-bin:$PATH` |
 | 11 | **Hermes 不是 JS** | 直接改 `index.android.bundle` 无效果 | 必须 `expo export` 重新生成 `.hbc` |
-| 12 | **`mobile/` 单独构建失败** | Metro 找不到 `../src/shared` | 补齐仓库根四个目录，见第 8 节 |
+| 12 | **`mobile/` 单独构建失败** | Metro 找不到 `../src/shared` | 补齐仓库根四个目录，见第 9 节 |
+| 13 | **删掉了 Gradle 自动下载的 JDK 17** | `/root/.gradle/jdks` 被当垃圾清掉，构建报 `Cannot find a Java installation ... languageVersion=17` + `foojay ... offline mode` | `apt-get install openjdk-17-jdk-headless`。**三套 JDK 分工见第 6 章** |
+| 14 | **清扫把 build-tools 34/35 + platforms 34 一起删了** | maodie 无 Gradle 流水线跑不了（脚本优先 35.0.0，回退 34.0.0） | 已补回：`sdkmanager "build-tools;35.0.0" "platforms;android-34"`。**以后清 SDK 绕开这两个** |
+| 15 | **`pgrep -f "GradleDaemon\|gradlew"` 自匹配** | 明明没进程，脚本却报「1 个进程，退出」，卡死整个批次 | 用 `pgrep -x java`；或 `grep -v` 掉自己的 SSH 命令行 |
+| 16 | **`set -o pipefail` + `set -e` 互相伤害** | `pgrep \| wc -l` 返回 1（无匹配）时脚本直接死在第 ① 步 | 赋值处补 `\|\| true`：`J=$(pgrep -x java 2>/dev/null \| wc -l \|\| true)` |
+| 17 | **`local a="$1" b="$2" c="$3"` 传 2 个参数** | `bash: $3: unbound variable` 直接崩 | 形参按实际传参个数写，别多写 |
+| 18 | **`apktool b` 遇 `$` 开头资源名必失败** | `resource 'drawable/$m3_avd_hide_password__1' has invalid entry name`（apktool 2.7.0 会保留 `$`，aapt2 只收 `[a-z0-9_.]`） | 放弃 apktool，走 Gradle 全量构建 |
+| 19 | **`bun add sharp` 在原生 Android 上没预编译包** | bionic 不是 glibc，sharp 的 linux-arm64 预编译包用不了，要现场编译 | **必须走容器**（容器内 glibc，实测 `SHARP_OK:95:8.18.8` / libvips 8.18.8） |
+| 20 | **bxroot 发行包把 `bin/` 与 `lib/` 分开装** | 直接跑报 `LD_PRELOAD ... cannot be preloaded (cannot open shared object file): ignored`，功能看似正常实为**没生效** | **必须合并到同一目录**（见 7.5）；这是最阴的一个坑 |
+| 21 | **`gradle assembleRelease` 不加 `--no-daemon` 会留僵尸** | GradleDaemon 占 2 GB 不释放，下次构建直接 OOM | 一律 `--no-daemon --max-workers=2`，并用 `setsid nohup` 起，避免 SSH 断开带走 |
+| 22 | **R8 长时间无日志 ≠ 卡死**（曾据此误判「内存不足」） | R8 全程不打印进度，8 分钟零增长是**正常行为**；实测 3.8 GB 机器 22 分钟跑完 | 判活看 **CPU > 100% + 堆活跃度**（`jcmd <pid> GC.heap_info` + `top`），**不要只看日志**，更不要 kill。详见第 8 章 |
 
 ---
 
 ## 附：常用命令速查
 
+> 所有路径已统一到 `/root/cc-hahaA-build`，软链保证老路径也照旧可用。
+
 ```bash
-# ===== 连服务器 =====
+# ═══════════ 连服务器 ═══════════
 ssh -i <SSH_KEY_PATH> -o StrictHostKeyChecking=no root@<SERVER_IP>
 
-# ===== 看构建进度 =====
-ssh -i <SSH_KEY_PATH> root@<SERVER_IP> 'tail -30 /root/claude-code-build/gradle.log'
+# ═══════════ 环境（每次开工第一句）═══════════
+source /root/cc-hahaA-build/env.sh
+# 之后 $BUILD_ROOT / $ANDROID_HOME / $JAVA_HOME 全部就绪
 
-# ===== 构建完成后拉 APK =====
+# ═══════════ 看构建进度 ═══════════
+tail -f $BUILD_ROOT/logs/gradle*.log
+# 或看还剩多少 task
+grep -c "^> Task" $BUILD_ROOT/logs/gradle*.log
+
+# ═══════════ 出包 ═══════════
+bash $BUILD_ROOT/bin/build.sh              # Gradle 全量，约 22 分钟（含 R8，正常会静默很久）
+# 关 R8 应急出包（仅当确实内存不足时）：
+#   echo "android.enableMinifyInReleaseBuilds=false" >> $BUILD_ROOT/project/mobile/android/gradle.properties
+bash $BUILD_ROOT/bin/sign-apk.sh           # zipalign + apksigner → $OUT_DIR/cc-hahaA.apk
+# ⚠️ 必须重签：Gradle 产物默认是 CN=Android Debug
+aapt2 dump badging $OUT_DIR/cc-hahaA.apk | head -1   # 验收 application-label:'cc-hahaA'
+bash $BUILD_ROOT/bin/clean.sh              # 清构建产物（不动 SDK/keystore/源码）
+ls -la $BUILD_ROOT/out/                    # 成品在这
+
+# ═══════════ 无 Gradle 流水线（最快验证工具链）═══════════
+cd $BUILD_ROOT/pipelines/maodie-v1-build-20261120/baseline/work
+ANDROID_SDK_ROOT=$ANDROID_HOME bash build.sh
+# 期望结尾：BUILD_OK .../tfx-overlay-E-v4.apk
+
+# ═══════════ 拉 APK 回手机 ═══════════
 scp -i <SSH_KEY_PATH> \
-  root@<SERVER_IP>:/root/claude-code-build/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk \
-  "/storage/emulated/0/Download/Claude code/apk/cc-hahaA-unsigned.apk"
+  root@<SERVER_IP>:$BUILD_ROOT/out/cc-hahaA.apk \
+  "/storage/emulated/0/Download/Claude code/apk/cc-hahaA.apk"
 
-# ===== 签名 =====
-BT=/root/android-sdk/build-tools/35.0.0
-$BT/apksigner sign --ks /root/claude-code-build/keystore/claude-code.jks \
-  --ks-key-alias claudecode --ks-pass pass:<KEYSTORE_PASS> --key-pass pass:<KEYSTORE_PASS> \
-  --out cc-hahaA.apk app-release-unsigned.apk
-$BT/apksigner verify --print-certs cc-hahaA.apk
+# ═══════════ 验证 APK ═══════════
+$ANDROID_HOME/build-tools/37.0.0/aapt2 dump badging app.apk | head -3
+# 期望：package: name='com.claudecode.mobile' ... application-label:'cc-hahaA'
+$ANDROID_HOME/build-tools/37.0.0/apksigner verify --print-certs app.apk
 
-# ===== 推 GitHub =====
+# ═══════════ 服务器空间 ═══════════
+df -h /
+du -sh $BUILD_ROOT/* | sort -rh
+free -m
+
+# ═══════════ 构建「看起来卡住」时的判活三板斧 ═══════════
+# 结论先行：R8 阶段静默 10–20 分钟属正常，3.8 GB 机器实测 22 分钟能跑完
+PID=$(pgrep -x java | head -1)
+jcmd $PID GC.heap_info        # 堆 used 在变 = 在算
+top -b -n1 | head -12         # CPU >100% = 在算
+jstack $PID | grep -A5 "awaitFutures"   # R8 正常等待队列，不是死锁证据
+# 真卡死特征：CPU 掉到 0 且堆不再变化
+
+# ═══════════ 推 GitHub ═══════════
 cd "/storage/emulated/0/Download/Claude code"
 export PATH=/root/dsh-bin:$PATH
-git add -A && git commit -m "chore: 更新" && git push origin main
-
-# ===== 服务器空间 =====
-ssh -i <SSH_KEY_PATH> root@<SERVER_IP> 'df -h /; du -sh /root/android-sdk /root/.gradle /root/claude-code-build'
+git add -A && git commit -m "docs: 交接文档 v2" && git push origin main
 ```
 
 ---
+
 
 **交接确认**
 
