@@ -25,3 +25,4 @@ keystore/
 .DS_Store
 Thumbs.db
 *.log
+*.bak-v1

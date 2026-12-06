@@ -1,4 +1,6 @@
-# cc-hahaA 交接文档（公开版）
+# cc-hahaA 交接文档（公开版 · v2）
+
+> v2 · 2026-12-06 17:35 CST — 新增服务器清扫、统一构建环境、无 Gradle 流水线三章；所有凭证已脱敏。
 
 > 本文件由私有版自动脱敏生成：服务器 IP、SSH 私钥路径、GitHub token、keystore 密码、magpie 主机均已替换为占位符。
 > 完整凭证见私有仓 `docs/00-总交接文档.md`（不入库）。
@@ -16,8 +18,10 @@
 2. [项目定义与边界](#项目定义与边界)
 3. [凭证与访问清单](#凭证与访问清单)
 4. [环境清单](#环境清单)
-5. [已跑通的构建链路](#已跑通的构建链路)
-6. [APK 出包实测记录](#apk-出包实测记录)
+5. [服务器清扫全记录](#服务器清扫全记录) ← **新增**
+6. [统一构建环境 /root/cc-hahaA-build](#统一构建环境-rootcc-hahaa-build) ← **新增**
+7. [已跑通的构建链路](#已跑通的构建链路)
+8. [APK 出包实测记录](#apk-出包实测记录)
 7. [容器双模式方案（核心设计）](#容器双模式方案核心设计)
 8. [二次开发落点](#二次开发落点)
 9. [待办与验收标准](#待办与验收标准)
@@ -185,7 +189,7 @@ git push origin main
 | 手机网关端口 | `127.0.0.1:17463` + LAN 发现 `0.0.0.0:17464` |
 | 控制 token | `grep -oP "CC_HAHA_LOCAL_ACCESS_TOKEN=\K.*" /etc/cc-haha/phone.env` |
 | 运维脚本 | `/usr/local/bin/cc-haha-phone`（status/enable/pair/approve/revoke） |
-| 公网入口 | `https://phone.13-184-199-233.sslip.io`（Let's Encrypt，nginx 独立 vhost） |
+| 公网入口 | `https://<YOUR_DOMAIN>`（Let's Encrypt，nginx 独立 vhost） |
 | 状态 | 已配对可用；**但那是「手机连服务器」，不是本项目** |
 
 ---
@@ -246,6 +250,200 @@ export PATH=$JAVA_HOME/bin:/root/.bun/bin:/usr/local/bin:$PATH
 | 多余 build-tools（34/35/36） | 595 MB |
 | 双份 NDK（可删 27.2 或 29.0） | 4.3 GB |
 | `/var/cache/apt` | 116 MB |
+
+---
+
+## 服务器清扫全记录
+
+> 执行日期 2026-12-06。起因：磁盘 88% 满、内存 available 只剩 188 MB、Gradle 构建反复卡死。
+> **结果：磁盘可用 9.4 GB → 32 GB（使用率 88% → 59%），累计腾出约 24 GB。**
+
+### 三轮清扫的账
+
+| 轮次 | 触发 | 释放 | 磁盘可用 |
+|---|---|---:|---:|
+| **一** 止血 | 构建卡死，先清最脏的 | 5.5 GB | 9.4 → 14 GB |
+| **二** 大扫除 | 用户叫停项目，全面清理 | 8.1 GB | 14 → 23 GB |
+| **三** 删旧项目 | 用户点名删 5 个旧目录 | 6.0 GB | 23 → 33 GB |
+
+### 第一轮（5.5 GB）
+
+| 项 | 释放 | 手段 |
+|---|---:|---|
+| `workbuddy2api-panel` 容器日志 | 1.5 GB | `truncate -s 0`（不重启容器，句柄继续有效） |
+| snapd 下载缓存 | 1.4 GB | `rm -rf /var/lib/snapd/cache/*` |
+| npm `_npx` | 509 MB | `rm -rf /root/.npm/_npx` |
+| 禁用版 snap（core26 rev750 / gnome-core26 rev35） | 950 MB | `snap remove --revision` |
+| 构建残留 out/work/apk/export-out/repack | 940 MB | `rm -rf` |
+| apt lists | 213 MB | `rm -rf /var/lib/apt/lists/*` |
+| 旧内核 7.0.0-1017 | 200 MB | `apt-get purge linux-{image,headers,modules}-7.0.0-1017-aws` |
+| 浏览器/pnpm/mesa 缓存 | 66 MB | `rm -rf /root/.cache/{google-chrome-headless,...}` |
+
+**根因修复**：Docker 从未配日志轮转，13 天堆到 1.5 GB。已写 `/etc/docker/daemon.json`：
+
+```json
+{ "log-driver": "json-file", "log-opts": { "max-size": "50m", "max-file": "3" } }
+```
+
+`systemctl reload docker` 生效，两个容器仍 healthy。**注意：只对新创建容器生效**，现有容器要重建才套用。
+
+### 第二轮（8.1 GB）
+
+docker build cache 6.80 GB（`docker builder prune -af`，118 层）、未用镜像 476 MB、`/root/ndk/android-ndk-r26d` 2.1 GB、`/root/.cache/ms-playwright` 1.4 GB（保留 `/opt/ms-playwright`）、`/root/.cache/uv` 781 MB、`/root/.gradle/jdks` **503 MB（误删，见下）**、journal 75 MB、apt 116 MB、pip 59 MB、/tmp 40 MB。
+
+### 第三轮（6.0 GB，用户点名）
+
+| 目录 | 大小 | 引用核查结果 |
+|---|---:|---|
+| `/root/amumu` | 2.3 GB | systemd 0 / 进程 0 → 安全 |
+| `/root/Agent-forgeA` | 1.4 GB | 同上，**已全盘搜过，零残留** |
+| `/root/E5` | 1.3 GB | 同上 |
+| `/root/.rustup` + `/root/.cargo` | 1.16 GB | 13 个二进制但无 systemd / 无进程 → 安全 |
+| `/root/doro` | 189 MB | **有 cron 每 6 小时**，先 `crontab -r`（备份到 `/root/.crontab.bak-1796544027`）再删 |
+
+**保留未动**：`/root/tft-kimi` 4.9 GB（`tft-kimi-data` active + 4 个 systemd 单元引用）、`/opt/ghidra` 1.8 GB、`/opt/workbuddy2api-panel` 1.5 GB、snap 5.2 GB。
+
+### ⚠️ 清扫中最贵的一次误判：删掉了 JDK 17
+
+`/root/.gradle/jdks` 里躺着的正是 **Gradle 自动下载的 JDK 17**，而 `:gradle-plugin:settings-plugin:compileKotlin` 硬要求 `languageVersion=17`。
+
+```text
+Cannot find a Java installation on your machine (Linux 7.0.0-1018-aws amd64) matching:
+{languageVersion=17, vendor=any vendor, implementation=vendor-specific, nativeImageCapable=false}.
+Some toolchain resolvers had provisioning failures: foojay
+(Unable to download toolchain matching the requirements ...
+ due to: No cached resource 'https://api.foojay.io/...' available for offline mode.)
+```
+
+已修：`apt-get install -y --no-install-recommends openjdk-17-jdk-headless`
+→ `/usr/lib/jvm/java-17-openjdk-amd64`，`openjdk version "17.0.21.1" 2026-11-17`。
+
+**机器上现在有三套 JDK，别搞混**：
+
+| JDK | 路径 | 用途 |
+|---|---|---|
+| **17** | `/usr/lib/jvm/java-17-openjdk-amd64` | Gradle 插件 Kotlin 编译（`languageVersion=17` 硬要求） |
+| **21** | `/usr/lib/jvm/java-21-openjdk-amd64` | **构建主 JDK**（AGP 认这个） |
+| 25 | 系统默认 `/usr/bin/java` | **AGP 不认，绝对不要设成 JAVA_HOME** |
+
+### 清扫后的服务体检
+
+- 服务全 active：nginx、docker、snapd、ssh、fail2ban（jail: sshd）、chrony、cc-haha-server、awsquick2api、awsquick2api-gateway、irqbalance、fwupd、acpid
+- Docker 容器 2 个 healthy：`workbuddy2api`(127.0.0.1:7863)、`workbuddy2api-panel`(127.0.0.1:7868)
+- HTTP 探测：3456→200、17463→200、443→200、3440→401、7864→200、8090→302
+- **SSH 失败登录 24h = 0 次**；24h error 级日志只剩 `veth not found` 与 `sshd kex_exchange_identification` 噪音
+- 已修：`systemctl reset-failed casa-refresh.service`（孤儿 failed 单元）
+- 可用更新 4 个（未装，避免重启打断）
+
+### 🔥 性能头号问题：magpie 常驻
+
+`magpie` 单进程吃 **37–38% CPU / 164–213 MB**（监听 `172.26.7.141:3441`，用户 MCP 服务）。在 2 核机器上它常驻就是 load 5.0 和 Gradle 卡内存的根因之一。**本次未停**（用户服务），但接手人若要跑完整 Gradle 构建，建议先 `systemctl stop magpie`。
+
+### 遗留待确认
+
+- 对外端口：2096、8443、8090、8789、7864–7866
+- 过期证书残留：`panel/qoder/traffic/<YOUR_DOMAIN>`（旧 IP `3-23-39-146` 迁走后未清）
+- VNC/X 残留：`tigervncserver`、`x11vnc`、`Xvfb` 三包在，但无 systemd 单元、无进程、无会话
+
+---
+
+---
+
+## 统一构建环境 /root/cc-hahaA-build
+
+> 用户指令：「创建文件夹，把专门构建环境所有东西放到这里面方便管理」（2026-12-06）
+> **一条命令进入状态：`source /root/cc-hahaA-build/env.sh`**
+
+### 目录结构（12 GB）
+
+```text
+/root/cc-hahaA-build/            12 GB  ← 全部构建相关，唯一入口
+├── env.sh                        4 KB  ★ 环境变量唯一真源
+├── bin/                          28 KB
+│   ├── build.sh                        Gradle 一键构建
+│   ├── sign-apk.sh                     zipalign + apksigner 一键签名
+│   ├── clean.sh                        清理构建产物
+│   └── legacy/                         v1 时代两个老构建脚本（已修路径，归档保留）
+│       ├── build.sh
+│       └── build-stage2.sh
+├── android-sdk/                 3.2 GB  SDK（build-tools 34/35/36/37 + platforms 34/35/36/37.0 + NDK 27.1 + cmake）
+├── gradle-home/                 3.9 GB  GRADLE_USER_HOME（依赖缓存 + wrapper）
+├── gradle/                      148 MB  Gradle 9.4.1 发行版
+├── project/                     2.8 GB  cc-hahaA 源码（mobile/android 工程已 prebuild）
+├── bun/                         1.2 GB  Bun 1.4.5 运行时
+├── pipelines/                   177 MB  ★ 无 Gradle APK 打包流水线（第 11 章）
+├── keystore/claude-code.jks      8 KB  签名密钥（alias claudecode）
+├── out/                                APK 输出目录
+└── logs/                               构建日志
+```
+
+### 软链设计（旧路径依然可用，不用改任何老脚本）
+
+| 软链 | 指向 |
+|---|---|
+| `/root/android-sdk` | `→ cc-hahaA-build/android-sdk` |
+| `/root/.gradle` | `→ cc-hahaA-build/gradle-home` |
+| `/root/.bun` | `→ cc-hahaA-build/bun` |
+| `/root/claude-code-build` | `→ cc-hahaA-build/project` |
+| `/opt/gradle-9.4.1` | `→ cc-hahaA-build/gradle` |
+
+**好处**：老的 systemd 单元、老脚本、`~/.gradle` 引用全部照旧工作；要迁机器时只搬 `/root/cc-hahaA-build` 一个目录。
+
+### env.sh（唯一真源，别在别处硬编码）
+
+```bash
+export BUILD_ROOT=/root/cc-hahaA-build
+export ANDROID_HOME=$BUILD_ROOT/android-sdk
+export ANDROID_SDK_ROOT=$BUILD_ROOT/android-sdk
+export GRADLE_USER_HOME=$BUILD_ROOT/gradle-home
+export GRADLE_HOME=$BUILD_ROOT/gradle
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64     # ← 21，不是 25
+export BUN_INSTALL=$BUILD_ROOT/bun
+export KEYSTORE=$BUILD_ROOT/keystore/claude-code.jks
+export KEYSTORE_PASS=<KEYSTORE_PASS>
+export KEY_ALIAS=claudecode
+export OUT_DIR=$BUILD_ROOT/out
+export PATH=$JAVA_HOME/bin:$BUN_INSTALL/bin:$GRADLE_HOME/bin:/usr/local/bin:$PATH
+export CI=1
+```
+
+> 注意：`ANDROID_NDK_HOME` **不在 env.sh 里**（工程走 `app/build.gradle` 的 `ndkVersion` 变量定位，不需要该环境变量）。若某个脚本确实要，再 `export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006`。
+
+### SDK 版本对照（实测自 `gradle-s3.log:61-64`）
+
+| 项 | 值 | 状态 |
+|---|---|---|
+| `buildTools` | **37.0.0** | ✅ 在 |
+| `compileSdk` | **37** | ✅ `platforms/android-37.0` |
+| `targetSdk` | **36** | ✅ `platforms/android-36`（本轮补装） |
+| `minSdk` | **24** | — |
+| `ndkVersion` | **27.1.12297006** | ✅ 唯一一份，另两份重复的已删（省 4.4 GB） |
+| `reactNativeArchitectures` | `arm64-v8a` | 已从 4 ABI 收敛（省 75% 原生编译时间） |
+
+### 验证结果（交付时实测）
+
+- `./gradlew --version` → **Gradle 9.4.1**，JVM 21.0.13.1
+- `./gradlew :app:tasks` → **BUILD SUCCESSFUL in 49s**，29 actionable tasks
+- `./gradlew -q javaToolchains` → 识别 **JDK 17 / 21 / 25** 三套
+- `zipalign` / `apksigner 0.9` / `aapt2 2.20` / `d8 8.6.2` 全部可执行
+- keystore alias `claudecode` 有效
+- nginx / docker / cc-haha-server 全 active；2 容器 healthy
+
+### 常见误用
+
+```bash
+# ✗ 错：直接跑，SDK 找不到
+cd /root/cc-hahaA-build/project/mobile/android && ./gradlew assembleRelease
+
+# ✓ 对：先 source
+source /root/cc-hahaA-build/env.sh
+cd $BUILD_ROOT/project/mobile/android && ./gradlew assembleRelease
+
+# ✓ 更省事
+bash /root/cc-hahaA-build/bin/build.sh
+```
+
+---
 
 ---
 
@@ -562,6 +760,92 @@ bash /mnt/sdcard/Download/Claude\ code/scripts/50-healthcheck.sh
 | 加原生能力（读写 /sdcard、起容器） | `src/mobile/modules/cchaha-*/` | 中（要写 Kotlin/Java） |
 | 放开被封的 API | `src/server/publicAccess.ts` 白名单 | 中 |
 | 移植桌面端页面 | `desktop/src/pages/*` → `mobile/src/app/*` | 难（重做布局） |
+
+---
+
+## 无 Gradle 打包流水线 pipelines/
+
+> 来源：AWS 主机上 2026-11-20/21 的 maodie-tft 项目工作区。
+> **`Agent-forgeA` 已随目录彻底删净（全盘 find、docker 镜像/卷、9 个归档包内都搜过，零残留）**；
+> 本目录是另一套独立资产——原属于项目 `maodie-tft`，与 forge 无关。
+
+### 它是什么
+
+**不经 Gradle** 的 APK 出包流水线，7 步：
+
+```text
+aapt2 link  →  javac  →  d8  →  zip 组装  →  zipalign  →  apksigner  →  校验
+```
+
+**对 cc-hahaA 的真实价值**：官方 APK 的 `assets/index.android.bundle` 是 **Hermes v99** 字节码，不能直改 JS。
+如果将来要走「只改资源 / 改 manifest / 改 dex 小改」而不重编整个 RN，这套脚本是现成模板。
+
+> 注意：`apktool b` 这条路已经实证失败——`resource 'drawable/$m3_avd_hide_password__1' has invalid entry name`
+> （apktool 2.7.0 保留 `$` 开头资源名，aapt2 只接受 `[a-z0-9_.]`）。所以「改应用名」不能靠 apktool。
+
+### 七个工作区
+
+| 目录 | 大小 | 产物 APK | 用途 |
+|---|---:|---|---|
+| `maodie-v1-build-20261120/baseline/work` | 1.6 MB | tfx-overlay-E-v4.apk | **最小验证样本**（98 KB） |
+| `maodie-v1-build-20261120/v1.1/validation` | 228 KB | validation.apk | 校验用小包 |
+| `maodie-v1-build-20261120/v1.1/work` | 34 MB | maodie-tft-v1.1.apk | v1.1 正式 |
+| `maodie-v1-build-20261120/release/work` | 16 MB | maodie-tft-v1.0.apk | v1.0 发布 |
+| `maodie-v1-build-20261120/iconfix/work` | 34 MB | maodie-tft-v1.1.apk | 图标修复版 |
+| `maodie-v1-build-20261120/live/work` | 47 MB | maodie-tft-v1.1.apk | 线上版 |
+| `maodie-v1.2-integrated-20261121/work` | 47 MB | maodie-tft-v1.2-integrated.apk | v1.2 集成 |
+
+**已迁入并软链回原位**，老路径 `/root/maodie-v1-build-20261120` 依然能进。
+
+### 依赖（已在统一 SDK 内就位）
+
+| 组件 | 说明 |
+|---|---|
+| `build-tools;35.0.0` | 脚本优先用 35。**原因**：D8 8.2.2（34.0.0）解析 javac 21 生成的 `InnerClasses(inner_name_index=0)` 会 NPE，35 的 D8 8.6.2 修了 |
+| `platforms;android-34` | `android.jar` 26,361,808 字节 |
+| `JAVA_HOME=java-21-openjdk-amd64` | javac 21.0.13.1 |
+| 各自 `work/debug.keystore` | CN=TFX Debug（**测试签名，发布必须换成 `claude-code.jks`**） |
+
+> **清扫时我误删了 build-tools 34/35 和 platforms 34**，导致这套流水线一度跑不了。
+> 已于 2026-12-06 17:12 用 `sdkmanager "build-tools;35.0.0" "platforms;android-34"` 补回。**以后清 SDK 请绕开这两个。**
+
+### 怎么跑
+
+```bash
+source /root/cc-hahaA-build/env.sh
+export ANDROID_SDK_ROOT=$ANDROID_HOME
+cd /root/cc-hahaA-build/pipelines/maodie-v1-build-20261120/baseline/work
+bash build.sh
+```
+
+### 已实测通过（含迁入后二次验证）
+
+```text
+== 7. 组装 APK ==
+== 8. zipalign ==
+== 9. apksigner ==
+== 10. 校验 ==
+Signer #1 certificate DN: CN=TFX Debug, O=TFX, C=CN
+Signer #1 certificate SHA-256 digest: 3fe58f5737895ae029cfd4cece6369a24c7c7985b2bfa4a4954ee129aaed2242
+  dex 内 com/tfx/lineup 类引用数:
+2092
+BUILD_OK .../baseline/work/tfx-overlay-E-v4.apk
+```
+
+跑完的临时产物已清除，目录恢复原状。
+
+### 迁移记录
+
+| 动作 | 结果 |
+|---|---|
+| `bin/legacy/` 归档两个老构建脚本 | `build.sh` 398 B、`build-stage2.sh` 483 B，路径已从 `/root/claude-code-build` 改写为 `$BUILD_ROOT/project` |
+| `pipelines/` 迁入 2 个 maodie 工作区 | 130 MB + 47 MB = 177 MB，软链回原位 |
+| 7 个 `build.sh` 的 SDK 默认路径改写 | `SDK="${ANDROID_SDK_ROOT:-/root/cc-hahaA-build/android-sdk}"` |
+| `pipelines/README.md` | 已生成，含 7 工区表、依赖、跑法 |
+| 语法校验 | `bin/*.sh` 4 个 + `env.sh` + 7 个流水线脚本，**11/11 通过 `bash -n`** |
+| 迁入后实跑 | **`BUILD_OK`**，签名校验通过、dex 类引用 2092 |
+
+---
 
 ---
 
